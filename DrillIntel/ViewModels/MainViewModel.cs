@@ -22,8 +22,8 @@ public partial class MainViewModel : ObservableObject
     private readonly ProjectSession _session;
     private readonly IProjectService _projectService;
     private readonly IRecentProjectsService _recentProjectsService;
-    private System.Windows.Threading.DispatcherTimer? _trialCountdownTimer;
-    private DateTimeOffset _trialExpiresAtUtc;
+    private readonly ILicenseAccessService _licenseAccessService;
+    private System.Windows.Threading.DispatcherTimer? _licenseMonitorTimer;
 
     public const string AppTagline = "The rig's second brain — drill smarter, not harder";
 
@@ -44,10 +44,31 @@ public partial class MainViewModel : ObservableObject
     private bool _isTrialBannerVisible;
 
     [ObservableProperty]
-    private bool _isTrialExpired;
+    private bool _isRestrictionWarningBanner;
+
+    [ObservableProperty]
+    private bool _isLicenseRestricted;
+
+    [ObservableProperty]
+    private string _restrictionReasonMessage = string.Empty;
 
     public ProjectSession Session => _session;
     public bool IsProjectOpen => _session.IsProjectOpen;
+    public bool CanCreateProject => _licenseAccessService.CanCreateProject;
+    public bool CanImportData => _licenseAccessService.CanImportData;
+    public bool CanImportProjectData => IsProjectOpen && CanImportData;
+
+    public string NewProjectToolTip => CanCreateProject
+        ? "Create a new DrillIntel project (.dintel)"
+        : _licenseAccessService.RestrictionReasonMessage;
+
+    public string ImportTimelogToolTip => CanImportData
+        ? "Import Timelog data into the active project"
+        : _licenseAccessService.RestrictionReasonMessage;
+
+    public string ImportDepthlogToolTip => CanImportData
+        ? "Import Depthlog data into the active project"
+        : _licenseAccessService.RestrictionReasonMessage;
 
     public ObservableCollection<RecentProject> RecentProjects { get; } = new();
 
@@ -58,32 +79,62 @@ public partial class MainViewModel : ObservableObject
         {
             Owner = Application.Current?.MainWindow
         };
-        window.DevelopmentLicenseVerified += result => ApplyValidLicense(result, isDevelopment: true);
-        window.ProductionLicenseVerified += result => ApplyValidLicense(result, isDevelopment: false);
+        window.SetInitialLicenseContext(_licenseAccessService.StoredLicenseId, _licenseAccessService.StoredLicenseStatusSummary);
+        window.DevelopmentLicenseVerified += result => _licenseAccessService.ApplyVerifiedLicense(result, isDevelopment: true);
+        window.ProductionLicenseVerified += result => _licenseAccessService.ApplyVerifiedLicense(result, isDevelopment: false);
         window.ShowDialog();
     }
 
-    private void ApplyValidLicense(LicenseVerificationResult result, bool isDevelopment)
+    private void SyncFromLicenseAccessService()
     {
-        LicenseInformation = FormatLicenseInformation(result, isDevelopment);
-        _trialCountdownTimer?.Stop();
-        IsTrialBannerVisible = false;
-        IsTrialExpired = false;
+        LicenseInformation = _licenseAccessService.LicenseInformation;
+        TrialBannerText = _licenseAccessService.BannerText;
+        IsTrialBannerVisible = _licenseAccessService.IsBannerVisible;
+        IsRestrictionWarningBanner = _licenseAccessService.IsRestrictionWarningBanner;
+        IsLicenseRestricted = _licenseAccessService.IsRestricted;
+        RestrictionReasonMessage = _licenseAccessService.RestrictionReasonMessage;
+
+        OnPropertyChanged(nameof(CanCreateProject));
+        OnPropertyChanged(nameof(CanImportData));
+        OnPropertyChanged(nameof(CanImportProjectData));
+        OnPropertyChanged(nameof(NewProjectToolTip));
+        OnPropertyChanged(nameof(ImportTimelogToolTip));
+        OnPropertyChanged(nameof(ImportDepthlogToolTip));
+
+        NewProjectCommand.NotifyCanExecuteChanged();
+        NavigateToImportTimelogCommand.NotifyCanExecuteChanged();
+        NavigateToImportDepthlogCommand.NotifyCanExecuteChanged();
     }
 
-    private void RefreshTrialCountdown()
+    private void OnLicenseStateChanged(object? sender, EventArgs e)
     {
-        var remaining = _trialExpiresAtUtc - DateTimeOffset.UtcNow;
-        if (remaining <= TimeSpan.Zero)
+        if (Application.Current?.Dispatcher is { } dispatcher && !dispatcher.CheckAccess())
         {
-            TrialBannerText = "Free Trial - 7 Days (Trial Ended)";
-            IsTrialExpired = true;
-            _trialCountdownTimer?.Stop();
+            dispatcher.InvokeAsync(() =>
+            {
+                SyncFromLicenseAccessService();
+                System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+            });
             return;
         }
 
-        var days = (int)Math.Ceiling(remaining.TotalDays);
-        TrialBannerText = $"Free Trial - {days} {(days == 1 ? "day" : "days")} Remaining";
+        SyncFromLicenseAccessService();
+        if (Application.Current != null)
+        {
+            System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+        }
+    }
+
+    private void ShowLicenseRestrictionAlert(string title)
+    {
+        var message = string.IsNullOrWhiteSpace(_licenseAccessService.RestrictionReasonMessage)
+            ? "Your license or free trial has expired. Existing projects remain viewable, while creating new projects and importing new data are disabled."
+            : _licenseAccessService.RestrictionReasonMessage;
+
+        if (UserAlertHandler != null)
+            UserAlertHandler(message, title);
+        else
+            MessageBox.Show(message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private readonly DrillIntel.Data.IAppDatabaseService? _appDatabaseService;
@@ -249,31 +300,35 @@ public partial class MainViewModel : ObservableObject
         ProjectSession session,
         IProjectService projectService,
         IRecentProjectsService? recentProjectsService = null,
-        DrillIntel.Data.IAppDatabaseService? appDatabaseService = null)
+        DrillIntel.Data.IAppDatabaseService? appDatabaseService = null,
+        ILicenseAccessService? licenseAccessService = null)
     {
         _session = session;
         _projectService = projectService;
         _recentProjectsService = recentProjectsService ?? App.RecentProjectsService;
         _appDatabaseService = appDatabaseService;
+        _licenseAccessService = licenseAccessService ?? App.LicenseAccessService;
 
-#if !DEBUG
-        var trialStatus = FreeTrialStore.StartOrContinue(DateTimeOffset.UtcNow);
-        TrialBannerText = trialStatus.IsExpired
-            ? "Free Trial - 7 Days (Trial Ended)"
-            : $"Free Trial - {trialStatus.DaysRemaining} {(trialStatus.DaysRemaining == 1 ? "day" : "days")} Remaining";
-        IsTrialBannerVisible = true;
-        IsTrialExpired = trialStatus.IsExpired;
-        if (!trialStatus.IsExpired)
+        if (licenseAccessService != null || Application.Current != null)
         {
-            _trialExpiresAtUtc = trialStatus.ExpiresAtUtc;
-            _trialCountdownTimer = new System.Windows.Threading.DispatcherTimer
+            _licenseAccessService.Initialize();
+        }
+        _licenseAccessService.StateChanged += OnLicenseStateChanged;
+        SyncFromLicenseAccessService();
+
+        if (Application.Current != null)
+        {
+            _licenseMonitorTimer = new System.Windows.Threading.DispatcherTimer
             {
                 Interval = TimeSpan.FromMinutes(5)
             };
-            _trialCountdownTimer.Tick += (_, _) => RefreshTrialCountdown();
-            _trialCountdownTimer.Start();
+            _licenseMonitorTimer.Tick += async (_, _) =>
+            {
+                _licenseAccessService.EvaluateRuntimeExpiration();
+                await _licenseAccessService.RefreshAsync();
+            };
+            _licenseMonitorTimer.Start();
         }
-#endif
 
         _session.ProjectChanged += OnProjectStateChanged;
         _recentProjectsService.RecentProjectsChanged += OnRecentProjectsChanged;
@@ -282,59 +337,16 @@ public partial class MainViewModel : ObservableObject
 
         _currentViewModel = _session.IsProjectOpen 
             ? new DashboardViewModel(_session) 
-            : new NoProjectViewModel(_session, _projectService, _recentProjectsService);
+            : new NoProjectViewModel(_session, _projectService, _recentProjectsService, _licenseAccessService);
         if (_currentViewModel is DashboardViewModel initDb)
         {
             initDb.PropertyChanged += OnDashboardPropertyChanged;
         }
 
-        _ = RestoreLicenseInformationAsync();
-    }
-
-    private async Task RestoreLicenseInformationAsync()
-    {
-#if DEBUG
-        try
+        if (licenseAccessService != null || Application.Current != null)
         {
-            using var deviceKey = await Task.Run(DeviceKeyStore.OpenOrCreate).ConfigureAwait(false);
-            var result = await DevelopmentLicenseBundleStore.VerifyStoredAsync(
-                deviceKey.PublicKeyHash, DateTimeOffset.UtcNow).ConfigureAwait(false);
-            if (result?.IsValid == true && Application.Current is { } application)
-                await application.Dispatcher.InvokeAsync(() => ApplyValidLicense(result, isDevelopment: true));
-            else if (result is { IsValid: false } && Application.Current is { } currentApplication)
-                await currentApplication.Dispatcher.InvokeAsync(() => LicenseInformation = "License: Not activated");
+            _ = _licenseAccessService.RefreshAsync();
         }
-        catch
-        {
-            // Keep startup non-blocking. The user can inspect/retry activation from Setup.
-        }
-#endif
-        if (!ProductionActivationStore.HasStoredPackage)
-            return;
-        try
-        {
-            using var deviceKey = await Task.Run(DeviceKeyStore.OpenOrCreate).ConfigureAwait(false);
-            var result = await ProductionActivationStore.VerifyStoredAsync(
-                deviceKey.PublicKeyHash, DateTimeOffset.UtcNow).ConfigureAwait(false);
-            if (result is not null && Application.Current is { } application)
-                await application.Dispatcher.InvokeAsync(() =>
-                {
-                    if (result.IsValid)
-                        ApplyValidLicense(result, isDevelopment: false);
-                    else
-                        LicenseInformation = "License: Not activated";
-                });
-        }
-        catch
-        {
-            // Startup stays available when no production key is embedded or the local license is invalid.
-        }
-    }
-
-    private static string FormatLicenseInformation(LicenseVerificationResult result, bool isDevelopment)
-    {
-        var expiry = result.LicenseExpiryUtc?.ToLocalTime().ToString("yyyy-MM-dd") ?? "Unknown";
-        return $"License: {result.LicenseId} · Valid until {expiry}" + (isDevelopment ? " · Dev test" : "");
     }
 
     partial void OnCurrentViewModelChanged(ObservableObject? oldValue, ObservableObject newValue)
@@ -551,6 +563,7 @@ public partial class MainViewModel : ObservableObject
     private void OnProjectStateChanged(object? sender, EventArgs e)
     {
         OnPropertyChanged(nameof(IsProjectOpen));
+        OnPropertyChanged(nameof(CanImportProjectData));
         OnPropertyChanged(nameof(WindowTitle));
         NavigateToDashboardCommand.NotifyCanExecuteChanged();
         NavigateToImportTimelogCommand.NotifyCanExecuteChanged();
@@ -606,7 +619,7 @@ public partial class MainViewModel : ObservableObject
         }
         else
         {
-            CurrentViewModel = new NoProjectViewModel(_session, _projectService, _recentProjectsService);
+            CurrentViewModel = new NoProjectViewModel(_session, _projectService, _recentProjectsService, _licenseAccessService);
         }
     }
 
@@ -623,9 +636,17 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand(CanExecute = nameof(IsProjectOpen))]
+    [RelayCommand(CanExecute = nameof(CanImportProjectData))]
     private async Task NavigateToImportTimelog()
     {
+        _licenseAccessService.EvaluateRuntimeExpiration();
+        if (!CanImportProjectData)
+        {
+            if (!CanImportData)
+                ShowLicenseRestrictionAlert("Data Import Restricted");
+            return;
+        }
+
         var well = await EnsureProjectWellAsync();
         if (well == null) return;
 
@@ -650,9 +671,17 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand(CanExecute = nameof(IsProjectOpen))]
+    [RelayCommand(CanExecute = nameof(CanImportProjectData))]
     private async Task NavigateToImportDepthlog()
     {
+        _licenseAccessService.EvaluateRuntimeExpiration();
+        if (!CanImportProjectData)
+        {
+            if (!CanImportData)
+                ShowLicenseRestrictionAlert("Data Import Restricted");
+            return;
+        }
+
         var well = await EnsureProjectWellAsync();
         if (well == null) return;
 
@@ -680,9 +709,16 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanCreateProject))]
     private async Task NewProject()
     {
+        _licenseAccessService.EvaluateRuntimeExpiration();
+        if (!CanCreateProject)
+        {
+            ShowLicenseRestrictionAlert("New Project Restricted");
+            return;
+        }
+
         if (await _projectService.CreateNewProjectAsync())
         {
             if (CurrentViewModel is DashboardViewModel dashboard)
@@ -910,7 +946,7 @@ public partial class MainViewModel : ObservableObject
             }
         }
 
-        var vm = new BroomstickPlanManageViewModel(dataService, wellId, wellboreId, logId);
+        var vm = new BroomstickPlanManageViewModel(dataService, wellId, wellboreId, logId, _licenseAccessService);
         var window = new DrillIntel.Views.Broomstick.BroomstickPlanManageWindow
         {
             DataContext = vm,

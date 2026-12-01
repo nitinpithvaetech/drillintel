@@ -24,6 +24,15 @@ public partial class LicenseActivationWindow : Window
         Closed += (_, _) => _deviceKey?.Dispose();
     }
 
+    public void SetInitialLicenseContext(string? licenseId, string? statusSummary)
+    {
+        if (!string.IsNullOrWhiteSpace(licenseId) && string.IsNullOrWhiteSpace(LicenseIdTextBox.Text))
+            LicenseIdTextBox.Text = licenseId;
+
+        if (!string.IsNullOrWhiteSpace(statusSummary))
+            FooterStatusText.Text = statusSummary;
+    }
+
     private async void ImportProductionPackage_Click(object sender, RoutedEventArgs e)
     {
         if (_deviceKey is null)

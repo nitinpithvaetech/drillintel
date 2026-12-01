@@ -17,6 +17,7 @@ public partial class NoProjectViewModel : ObservableObject
     private readonly ProjectSession _session;
     private readonly IProjectService _projectService;
     private readonly IRecentProjectsService _recentProjectsService;
+    private readonly ILicenseAccessService _licenseAccessService;
 
     [ObservableProperty]
     private string _searchText = string.Empty;
@@ -33,20 +34,46 @@ public partial class NoProjectViewModel : ObservableObject
     [ObservableProperty]
     private bool _showProjectsList;
 
+    public bool CanCreateProject => _licenseAccessService.CanCreateProject;
+    public string CreateProjectToolTip => CanCreateProject
+        ? "Create a fresh project database (.dintel)"
+        : _licenseAccessService.RestrictionReasonMessage;
+
     public ObservableCollection<RecentProject> RecentProjects { get; } = new();
 
-    public NoProjectViewModel() : this(App.Session, App.ProjectService, App.RecentProjectsService)
+    public NoProjectViewModel() : this(App.Session, App.ProjectService, App.RecentProjectsService, App.LicenseAccessService)
     {
     }
 
-    public NoProjectViewModel(ProjectSession session, IProjectService projectService, IRecentProjectsService recentProjectsService)
+    public NoProjectViewModel(
+        ProjectSession session,
+        IProjectService projectService,
+        IRecentProjectsService recentProjectsService,
+        ILicenseAccessService? licenseAccessService = null)
     {
         _session = session;
         _projectService = projectService;
         _recentProjectsService = recentProjectsService;
+        _licenseAccessService = licenseAccessService ?? App.LicenseAccessService;
 
+        _licenseAccessService.StateChanged += OnLicenseStateChanged;
         _recentProjectsService.RecentProjectsChanged += OnRecentProjectsChanged;
         RefreshProjects();
+    }
+
+    private void OnLicenseStateChanged(object? sender, EventArgs e)
+    {
+        void Update()
+        {
+            OnPropertyChanged(nameof(CanCreateProject));
+            OnPropertyChanged(nameof(CreateProjectToolTip));
+            NewProjectCommand.NotifyCanExecuteChanged();
+        }
+
+        if (Application.Current?.Dispatcher.CheckAccess() == false)
+            Application.Current.Dispatcher.InvokeAsync(Update);
+        else
+            Update();
     }
 
     private void OnRecentProjectsChanged(object? sender, EventArgs e)
@@ -97,9 +124,13 @@ public partial class NoProjectViewModel : ObservableObject
         ShowProjectsList = HasRecentProjects && RecentProjects.Count > 0;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanCreateProject))]
     private async Task NewProject()
     {
+        _licenseAccessService.EvaluateRuntimeExpiration();
+        if (!CanCreateProject)
+            return;
+
         await _projectService.CreateNewProjectAsync();
     }
 

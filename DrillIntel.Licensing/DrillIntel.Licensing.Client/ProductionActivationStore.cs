@@ -28,7 +28,12 @@ public static class ProductionActivationStore
         if (!result.IsValid)
             return result;
         if (!result.StateWasPersisted)
-            return result with { IsValid = false, FailureReason = "The license was valid, but protected activation state could not be saved on this PC." };
+            return result with
+            {
+                IsValid = false,
+                FailureReason = "The license was valid, but protected activation state could not be saved on this PC.",
+                FailureKind = LicenseFailureKind.PersistenceFailed
+            };
 
         Directory.CreateDirectory(StoreDirectory);
         var temporaryPath = PackagePath + ".tmp";
@@ -57,7 +62,12 @@ public static class ProductionActivationStore
         var result = await new LicenseVerificationService(trustedKeys, new ProtectedFileLicenseStateStore())
             .VerifyAsync(entitlement, activation, localDeviceKeyHash, nowUtc, cancellationToken).ConfigureAwait(false);
         return result.IsValid && !result.StateWasPersisted
-            ? result with { IsValid = false, FailureReason = "The stored license state could not be refreshed securely on this PC." }
+            ? result with
+            {
+                IsValid = false,
+                FailureReason = "The stored license state could not be refreshed securely on this PC.",
+                FailureKind = LicenseFailureKind.PersistenceFailed
+            }
             : result;
     }
 

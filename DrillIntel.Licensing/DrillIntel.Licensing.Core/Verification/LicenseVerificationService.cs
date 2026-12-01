@@ -13,6 +13,20 @@ public interface ILicenseStateStore
     ValueTask WriteAsync(string licenseId, LicenseLocalState state, CancellationToken cancellationToken = default);
 }
 
+public enum LicenseFailureKind
+{
+    None = 0,
+    NotYetStarted,
+    LicenseExpired,
+    ActivationExpired,
+    DeviceRevoked,
+    DeviceMismatch,
+    RevisionRollback,
+    LicenseMismatch,
+    InvalidFormatOrSignature,
+    PersistenceFailed
+}
+
 public sealed record LicenseVerificationResult(
     bool IsValid,
     string? FailureReason,
@@ -22,7 +36,8 @@ public sealed record LicenseVerificationResult(
     bool StateWasPersisted,
     string? Plan = null,
     DateTimeOffset? LicenseExpiryUtc = null,
-    DateTimeOffset? ActivationExpiryUtc = null);
+    DateTimeOffset? ActivationExpiryUtc = null,
+    LicenseFailureKind FailureKind = LicenseFailureKind.None);
 
 /// <summary>Applies the client verification order using issuer keys only.</summary>
 public sealed class LicenseVerificationService(
@@ -48,6 +63,7 @@ public sealed class LicenseVerificationService(
         DateTimeOffset? licenseExpiryUtc = null;
         DateTimeOffset? activationExpiryUtc = null;
         long revision = 0;
+        var failureKind = LicenseFailureKind.InvalidFormatOrSignature;
         try
         {
             var verifiedEntitlement = JwsVerifier.Verify(entitlementJws, trustedIssuerKeys);
@@ -60,7 +76,10 @@ public sealed class LicenseVerificationService(
 
             var state = await stateStore.ReadAsync(licenseId, cancellationToken).ConfigureAwait(false);
             if (entitlement.Revision < state.AcceptedRevision)
+            {
+                failureKind = LicenseFailureKind.RevisionRollback;
                 throw new CryptographicException("This entitlement revision is older than the revision already accepted on this PC.");
+            }
 
             var verifiedActivation = JwsVerifier.Verify(activationJws, trustedIssuerKeys);
             var activation = verifiedActivation.DeserializePayload<Activation>(PayloadOptions);
@@ -68,19 +87,37 @@ public sealed class LicenseVerificationService(
             activationExpiryUtc = activation.ActivationExpiryUtc;
 
             if (!StringComparer.Ordinal.Equals(entitlement.LicenseId, activation.LicenseId))
+            {
+                failureKind = LicenseFailureKind.LicenseMismatch;
                 throw new CryptographicException("The activation belongs to a different license.");
+            }
             if (!StringComparer.OrdinalIgnoreCase.Equals(activation.DevicePublicKeyHash, localDevicePublicKeyHash))
+            {
+                failureKind = LicenseFailureKind.DeviceMismatch;
                 throw new CryptographicException("The activation does not match this PC's device key.");
+            }
             if (entitlement.RevokedDeviceKeyHashes.Contains(localDevicePublicKeyHash, StringComparer.OrdinalIgnoreCase))
+            {
+                failureKind = LicenseFailureKind.DeviceRevoked;
                 throw new CryptographicException("This PC's device key has been revoked.");
+            }
 
             var effectiveUtc = state.GreatestSeenUtc is { } greatest && greatest > nowUtc ? greatest : nowUtc;
             if (effectiveUtc < entitlement.StartUtc)
+            {
+                failureKind = LicenseFailureKind.NotYetStarted;
                 throw new CryptographicException("The license term has not started yet.");
+            }
             if (effectiveUtc >= entitlement.ExpiryUtc)
+            {
+                failureKind = LicenseFailureKind.LicenseExpired;
                 throw new CryptographicException("The license term has expired.");
+            }
             if (effectiveUtc >= activation.ActivationExpiryUtc)
+            {
+                failureKind = LicenseFailureKind.ActivationExpired;
                 throw new CryptographicException("This PC's activation has expired and must be refreshed.");
+            }
 
             var persistSucceeded = true;
             try
@@ -101,12 +138,12 @@ public sealed class LicenseVerificationService(
             }
 
             return new LicenseVerificationResult(true, null, licenseId, revision, effectiveUtc, persistSucceeded,
-                plan, licenseExpiryUtc, activationExpiryUtc);
+                plan, licenseExpiryUtc, activationExpiryUtc, LicenseFailureKind.None);
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException or ArgumentException or InvalidOperationException)
         {
             return new LicenseVerificationResult(false, ex.Message, licenseId, revision, null, false,
-                plan, licenseExpiryUtc, activationExpiryUtc);
+                plan, licenseExpiryUtc, activationExpiryUtc, failureKind);
         }
     }
 

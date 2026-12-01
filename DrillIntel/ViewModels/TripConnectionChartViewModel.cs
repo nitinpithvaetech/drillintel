@@ -51,7 +51,7 @@ public partial class TripConnectionChartViewModel : ObservableObject
     [ObservableProperty] private double _trackBarOverviewMin;
     [ObservableProperty] private double _trackBarOverviewMax = 1;
     [ObservableProperty] private bool _isOverviewYAxisInverted = true;
-    [ObservableProperty] private bool _colorCodeOverviewAsRigState;
+    [ObservableProperty] private bool _colorCodeOverviewAsRigState = true;
 
     public ObservableCollection<string> RangePresets { get; } = new()
     {

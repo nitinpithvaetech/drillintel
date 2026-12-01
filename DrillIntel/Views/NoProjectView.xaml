@@ -345,6 +345,7 @@
                                     <TextBlock Grid.Row="1" Text="Create a fresh project database (.dintel) with VMX SQLite schema and well details." 
                                                FontSize="12.5" Foreground="#616161" TextWrapping="Wrap" Margin="0,0,0,14" LineHeight="18" />
                                     <Button Grid.Row="2" Content="CREATE PROJECT" Command="{Binding NewProjectCommand}" 
+                                            ToolTip="{Binding CreateProjectToolTip}" ToolTipService.ShowOnDisabled="True"
                                             Style="{StaticResource MaterialDesignRaisedButton}" 
                                             Background="#4CAF50" BorderBrush="#4CAF50" Height="42" FontSize="13" FontWeight="SemiBold" />
                                 </Grid>

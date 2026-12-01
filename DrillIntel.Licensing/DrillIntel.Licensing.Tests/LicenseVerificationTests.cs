@@ -54,7 +54,35 @@ public sealed class LicenseVerificationTests
             now);
 
         Assert.False(result.IsValid);
+        Assert.Equal(LicenseFailureKind.ActivationExpired, result.FailureKind);
         Assert.Contains("activation has expired", result.FailureReason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ExpiredLicenseTerm_IsRejectedWithLicenseExpiredKind()
+    {
+        using var issuerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var trustedKeys = new TrustedIssuerKeySet(
+        [new KeyValuePair<string, byte[]>("issuer-test", issuerKey.ExportSubjectPublicKeyInfo())]);
+        var now = DateTimeOffset.Parse("2026-11-18T10:00:00Z");
+        var verifier = new LicenseVerificationService(trustedKeys, new MemoryLicenseStateStore());
+        var expiredEntitlement = CreateEntitlement(now, []) with
+        {
+            StartUtc = now.AddDays(-10),
+            ExpiryUtc = now.AddSeconds(-1)
+        };
+
+        var result = await verifier.VerifyAsync(
+            Sign(expiredEntitlement, issuerKey),
+            Sign(CreateActivation(now, "device-hash-test"), issuerKey),
+            "device-hash-test",
+            now);
+
+        Assert.False(result.IsValid);
+        Assert.Equal(LicenseFailureKind.LicenseExpired, result.FailureKind);
+        Assert.Equal("LIC-TEST-001", result.LicenseId);
+        Assert.Equal(expiredEntitlement.ExpiryUtc, result.LicenseExpiryUtc);
+        Assert.Contains("license term has expired", result.FailureReason, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -73,6 +101,7 @@ public sealed class LicenseVerificationTests
             now);
 
         Assert.False(result.IsValid);
+        Assert.Equal(LicenseFailureKind.DeviceRevoked, result.FailureKind);
         Assert.Contains("revoked", result.FailureReason, StringComparison.OrdinalIgnoreCase);
     }
 

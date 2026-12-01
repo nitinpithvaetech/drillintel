@@ -11,11 +11,13 @@ public partial class App : Application
     public static IAppDatabaseService AppDatabaseService { get; } = new AppDatabaseService();
     public static IRecentProjectsService RecentProjectsService { get; } = new RecentProjectsService();
     public static ProjectSession Session { get; } = new ProjectSession();
-    public static ProjectService ProjectService { get; } = new ProjectService(Session, RecentProjectsService, AppDatabaseService);
+    public static ILicenseAccessService LicenseAccessService { get; } = new LicenseAccessService();
+    public static ProjectService ProjectService { get; } = new ProjectService(Session, RecentProjectsService, AppDatabaseService, LicenseAccessService);
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        LicenseAccessService.Initialize();
         try
         {
             AppDatabaseService.Initialize();

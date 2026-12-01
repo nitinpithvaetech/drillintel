@@ -171,7 +171,7 @@
                             Foreground="{DynamicResource PrimaryHueMidForegroundBrush}"
                             BorderBrush="{DynamicResource PrimaryHueMidForegroundBrush}"
                             Height="34" Padding="14,0" Margin="0,0,8,0"
-                            ToolTip="Import Plan from CSV or Excel file via SavePlanEx">
+                            ToolTip="{Binding ImportPlanToolTip}" ToolTipService.ShowOnDisabled="True">
                         <StackPanel Orientation="Horizontal">
                             <materialDesign:PackIcon Kind="FileUploadOutline" Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,6,0" />
                             <TextBlock Text="Import CSV/Excel" VerticalAlignment="Center" FontWeight="SemiBold" />
@@ -615,7 +615,8 @@
                                         Style="{StaticResource MaterialDesignOutlinedButton}"
                                         Foreground="{DynamicResource PrimaryHueMidBrush}"
                                         BorderBrush="{DynamicResource PrimaryHueMidBrush}"
-                                        Height="28" Padding="10,0">
+                                        Height="28" Padding="10,0"
+                                        ToolTip="{Binding ImportPlanToolTip}" ToolTipService.ShowOnDisabled="True">
                                     <StackPanel Orientation="Horizontal">
                                         <materialDesign:PackIcon Kind="FileExcelOutline" Width="15" Height="15" Margin="0,0,4,0" VerticalAlignment="Center" />
                                         <TextBlock Text="Import CSV/Excel" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />

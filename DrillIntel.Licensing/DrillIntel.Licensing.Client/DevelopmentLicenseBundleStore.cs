@@ -10,6 +10,12 @@ public static class DevelopmentLicenseBundleStore
     private static readonly string StoreDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DrillIntel", "Licensing");
     private static readonly string StoredBundlePath = Path.Combine(StoreDirectory, "development-activation.diltest");
+    public static bool HasStoredBundle =>
+#if DEBUG
+        File.Exists(StoredBundlePath);
+#else
+        false;
+#endif
 
     public static void SaveVerifiedBundle(string sourceBundlePath)
     {

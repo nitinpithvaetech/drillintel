@@ -196,6 +196,12 @@ public partial class BroomstickPlanManageViewModel : ObservableObject
 {
     private readonly IDataServiceDIntel? _dataService;
     private readonly PlanImportService _importService = new();
+    private readonly ILicenseAccessService? _licenseAccessService;
+
+    public bool CanImportPlan => _licenseAccessService?.CanImportData ?? true;
+    public string ImportPlanToolTip => CanImportPlan
+        ? "Import Plan from CSV or Excel file via SavePlanEx"
+        : (_licenseAccessService?.RestrictionReasonMessage ?? "License or trial expired. Plan import is disabled.");
 
     public string WellID { get; set; } = string.Empty;
     public string WellboreID { get; set; } = string.Empty;
@@ -276,9 +282,11 @@ public partial class BroomstickPlanManageViewModel : ObservableObject
         IDataServiceDIntel? dataService,
         string wellId = "",
         string wellboreId = "",
-        string logId = "")
+        string logId = "",
+        ILicenseAccessService? licenseAccessService = null)
     {
         _dataService = dataService;
+        _licenseAccessService = licenseAccessService ?? App.LicenseAccessService;
         WellID = wellId ?? "";
         WellboreID = wellboreId ?? "";
         LogID = logId ?? "";
@@ -1221,9 +1229,16 @@ ORDER BY t.WELL_ID, t.WELLBORE_ID, t.PRIMARY_LOG DESC, t.LOG_NAME;";
     /// <summary>
     /// Opens the unified Import Plan Dialog for CSV &amp; Excel files.
     /// </summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanImportPlan))]
     public void OpenImportDialog()
     {
+        _licenseAccessService?.EvaluateRuntimeExpiration();
+        if (!CanImportPlan)
+        {
+            ShowStatus(_licenseAccessService?.RestrictionReasonMessage ?? "License or trial expired. Plan import is disabled.", isError: true);
+            return;
+        }
+
         if (_dataService == null)
         {
             ShowStatus("Database connection is not open.", isError: true);

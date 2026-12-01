@@ -1168,22 +1168,41 @@ CREATE TABLE IF NOT EXISTS VMX_PHASE_LIST (
     {
         private readonly ProjectSession _session;
         private readonly DrillIntel.Services.IRecentProjectsService? _recentProjectsService;
-        private readonly DrillIntel.Data.IAppDatabaseService? _appDatabaseService;
+        private readonly DrillIntel.Data.IAppDatabaseService? _appDatabaseService;
+        private readonly DrillIntel.Services.ILicenseAccessService? _licenseAccessService;
 
         public ProjectService(
             ProjectSession session,
             DrillIntel.Services.IRecentProjectsService? recentProjectsService = null,
-            DrillIntel.Data.IAppDatabaseService? appDatabaseService = null)
+            DrillIntel.Data.IAppDatabaseService? appDatabaseService = null,
+            DrillIntel.Services.ILicenseAccessService? licenseAccessService = null)
         {
             _session = session;
             _recentProjectsService = recentProjectsService;
-            _appDatabaseService = appDatabaseService;
+            _appDatabaseService = appDatabaseService;
+            _licenseAccessService = licenseAccessService;
         }
 
         public bool CreateNewProject() => CreateNewProjectAsync().GetAwaiter().GetResult();
 
         public async Task<bool> CreateNewProjectAsync()
         {
+            if (_licenseAccessService != null)
+            {
+                _licenseAccessService.EvaluateRuntimeExpiration();
+                if (!_licenseAccessService.CanCreateProject)
+                {
+                    MessageBox.Show(
+                        string.IsNullOrWhiteSpace(_licenseAccessService.RestrictionReasonMessage)
+                            ? "Your license or free trial has expired. Activate a license to create a new project."
+                            : _licenseAccessService.RestrictionReasonMessage,
+                        "New Project Restricted",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return false;
+                }
+            }
+
             var dialog = new SaveFileDialog
             {
                 Title = "Save Project",
