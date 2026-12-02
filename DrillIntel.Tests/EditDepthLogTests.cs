@@ -747,10 +747,9 @@ public class EditDepthLogTests : IDisposable
 
         Assert.Null(dashboardVm.SelectedNode);
         Assert.Null(dashboardVm.ContextSelectedNode);
-        Assert.Empty(dashboardVm.WellTree
-            .SelectMany(w => w.Children)
-            .SelectMany(f => f.Children)
-            .Where(n => n.Type == WellTreeNodeType.DepthLog));
+        Assert.DoesNotContain(
+            dashboardVm.WellTree.SelectMany(w => w.Children).SelectMany(f => f.Children),
+            n => n.Type == WellTreeNodeType.DepthLog);
     }
 
     [Fact]

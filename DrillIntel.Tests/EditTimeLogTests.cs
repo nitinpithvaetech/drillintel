@@ -963,10 +963,9 @@ public class EditTimeLogTests : IDisposable
 
         Assert.Null(dashboardVm.SelectedNode);
         Assert.Null(dashboardVm.ContextSelectedNode);
-        Assert.Empty(dashboardVm.WellTree
-            .SelectMany(w => w.Children)
-            .SelectMany(f => f.Children)
-            .Where(n => n.Type == WellTreeNodeType.TimeLog));
+        Assert.DoesNotContain(
+            dashboardVm.WellTree.SelectMany(w => w.Children).SelectMany(f => f.Children),
+            n => n.Type == WellTreeNodeType.TimeLog);
     }
 
     [Fact]
