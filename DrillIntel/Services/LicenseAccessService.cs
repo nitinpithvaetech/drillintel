@@ -137,6 +137,13 @@ public sealed class LicenseAccessService : ILicenseAccessService
             return;
 
         _hasInitialized = true;
+        if (_isDebugBuild)
+        {
+            ApplyDebugDeactivatedState();
+            RaiseStateChanged();
+            return;
+        }
+
         if (HasAnyStoredLicensePackage())
         {
             // Wait for async verification before deciding trial vs. licensed state so a PC with an expired
@@ -155,6 +162,13 @@ public sealed class LicenseAccessService : ILicenseAccessService
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (_isDebugBuild)
+            {
+                ApplyDebugDeactivatedState();
+                RaiseStateChanged();
+                return;
+            }
+
             var nowUtc = _utcNow().ToUniversalTime();
 
             if (_hasProductionPackage())
@@ -185,34 +199,6 @@ public sealed class LicenseAccessService : ILicenseAccessService
                 }
             }
 
-            if (_isDebugBuild && _hasDevelopmentBundle())
-            {
-                try
-                {
-                    var result = await _verifyDevelopmentAsync(nowUtc, cancellationToken).ConfigureAwait(false);
-                    if (result is not null)
-                    {
-                        if (result.IsValid)
-                            ApplyValidLicenseInternal(result, isDevelopment: true, nowUtc);
-                        else
-                            ApplyInvalidLicenseInternal(result, isDevelopment: true);
-
-                        RaiseStateChanged();
-                        return;
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    ApplyVerificationExceptionInternal(ex);
-                    RaiseStateChanged();
-                    return;
-                }
-            }
-
             EvaluateTrialOrUnactivated(nowUtc);
             RaiseStateChanged();
         }
@@ -226,6 +212,13 @@ public sealed class LicenseAccessService : ILicenseAccessService
     {
         ArgumentNullException.ThrowIfNull(result);
 
+        if (_isDebugBuild)
+        {
+            ApplyDebugDeactivatedState();
+            RaiseStateChanged();
+            return;
+        }
+
         var nowUtc = _utcNow().ToUniversalTime();
         if (result.IsValid)
             ApplyValidLicenseInternal(result, isDevelopment, nowUtc);
@@ -237,6 +230,12 @@ public sealed class LicenseAccessService : ILicenseAccessService
 
     public void EvaluateRuntimeExpiration()
     {
+        if (_isDebugBuild)
+        {
+            ApplyDebugDeactivatedState();
+            return;
+        }
+
         var nowUtc = _utcNow().ToUniversalTime();
 
         if (_activeLicenseId is not null)
@@ -288,23 +287,13 @@ public sealed class LicenseAccessService : ILicenseAccessService
 
     private void EvaluateTrialOrUnactivated(DateTimeOffset nowUtc)
     {
-        ClearActiveLicenseTracking();
-
         if (_isDebugBuild)
         {
-            _isTrialActive = false;
-            _trialExpiresAtUtc = null;
-            IsRestricted = false;
-            FeatureGate = FeatureGate.Unrestricted;
-            LicenseInformation = "License: Not activated";
-            BannerText = string.Empty;
-            IsBannerVisible = false;
-            IsRestrictionWarningBanner = false;
-            RestrictionReasonMessage = string.Empty;
-            StoredLicenseId = null;
-            StoredLicenseStatusSummary = null;
+            ApplyDebugDeactivatedState();
             return;
         }
+
+        ClearActiveLicenseTracking();
 
         var trialStatus = _startOrContinueTrial(nowUtc);
         StoredLicenseId = null;
@@ -490,6 +479,22 @@ public sealed class LicenseAccessService : ILicenseAccessService
         IsRestrictionWarningBanner = true;
         RestrictionReasonMessage = "Your 7-day free trial has ended. Activate a license to create new projects or import new data.";
         StoredLicenseStatusSummary = "Free trial ended";
+    }
+
+    private void ApplyDebugDeactivatedState()
+    {
+        ClearActiveLicenseTracking();
+        _isTrialActive = false;
+        _trialExpiresAtUtc = null;
+        IsRestricted = false;
+        FeatureGate = FeatureGate.Unrestricted;
+        LicenseInformation = "License: Deactivated (Debug mode)";
+        BannerText = string.Empty;
+        IsBannerVisible = false;
+        IsRestrictionWarningBanner = false;
+        RestrictionReasonMessage = string.Empty;
+        StoredLicenseId = null;
+        StoredLicenseStatusSummary = null;
     }
 
     private void ClearActiveLicenseTracking()

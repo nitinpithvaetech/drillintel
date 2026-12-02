@@ -62,6 +62,12 @@ public partial class ImportDataViewModel : ObservableObject
         ExistingWellList = new ObservableCollection<Well>();
         UpdateWellList = new ObservableCollection<Well>();
 
+        // TimeLog updates match on DATETIME by default (DepthComparision would fail on duplicate TimeLog depths)
+        if (Settings.TypeOfDataInput == ImportDataType.TimeLogData)
+        {
+            Settings.UpdateMethod = UpdateMethodType.DateTimeComaparision;
+        }
+
         InitializeCommands();
         LoadExistingWells();
     }
@@ -152,6 +158,8 @@ public partial class ImportDataViewModel : ObservableObject
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsNewDataOperation));
             OnPropertyChanged(nameof(IsUpdateDataOperation));
+            OnPropertyChanged(nameof(IsDepthLogUpdating));
+            OnPropertyChanged(nameof(IsTimeLogUpdating));
             OnPropertyChanged(nameof(StartImportButtonText));
             OnPropertyChanged(nameof(MappingSubtitle));
             OnPropertyChanged(nameof(ShowDataAssociationTab));
@@ -264,7 +272,7 @@ public partial class ImportDataViewModel : ObservableObject
     public bool ShowDateTimeSettings => TypeOfDataInput == ImportDataType.TimeLogData;
     public bool IsDepthLog => TypeOfDataInput == ImportDataType.DepthLogData;
     public bool IsTimeLog => TypeOfDataInput == ImportDataType.TimeLogData;
-    public bool ShowUpdateExistingLog => TypeOfDataInput != ImportDataType.DepthLogData && TypeOfDataInput != ImportDataType.TimeLogData;
+    public bool ShowUpdateExistingLog => TypeOfDataInput != ImportDataType.DepthLogData;
     public bool ShowOperationMode => ShowUpdateExistingLog;
 
     public ImportDataType TypeOfDataInput
@@ -274,6 +282,18 @@ public partial class ImportDataViewModel : ObservableObject
         {
             if (Settings.TypeOfDataInput == value) return;
             Settings.TypeOfDataInput = value;
+            if (value == ImportDataType.TimeLogData)
+            {
+                UpdateMethod = UpdateMethodType.DateTimeComaparision;
+            }
+            else if (value == ImportDataType.DepthLogData)
+            {
+                UpdateMethod = UpdateMethodType.DepthComparision;
+                if (OperationType == OperationType.UpdateData)
+                {
+                    OperationType = OperationType.NewData;
+                }
+            }
             if (value == ImportDataType.DepthLogData || value == ImportDataType.TimeLogData)
             {
                 if (!Settings.ColumnHeadingRow.HasValue || Settings.ColumnHeadingRow <= 0)
@@ -1110,6 +1130,27 @@ public partial class ImportDataViewModel : ObservableObject
                         var detectedFmt = TimeLogDateTimeParser.DetectDateFormat(sampleDates);
                         Settings.DateFormat = detectedFmt;
                         OnPropertyChanged(nameof(DateFormat));
+                    }
+                    else if (reloadWorksheets && Settings.DateFormat == DateFormatType.ISOFormat)
+                    {
+                        int singleDtIdx = headers.FindIndex(h =>
+                            h.Equals("DATETIME", StringComparison.OrdinalIgnoreCase) ||
+                            h.Equals("DATE_TIME", StringComparison.OrdinalIgnoreCase) ||
+                            h.Equals("DATE TIME", StringComparison.OrdinalIgnoreCase) ||
+                            h.Equals("TIMESTAMP", StringComparison.OrdinalIgnoreCase));
+                        if (singleDtIdx >= 0)
+                        {
+                            var sampleDates = previewRows
+                                .Where(r => singleDtIdx < r.Count && !string.IsNullOrWhiteSpace(r[singleDtIdx]))
+                                .Select(r => r[singleDtIdx])
+                                .Take(50);
+                            var detectedFmt = TimeLogDateTimeParser.DetectDateFormat(sampleDates);
+                            if (detectedFmt != DateFormatType.ISOFormat)
+                            {
+                                Settings.DateFormat = detectedFmt;
+                                OnPropertyChanged(nameof(DateFormat));
+                            }
+                        }
                     }
                 }
             }
@@ -1949,11 +1990,14 @@ public partial class ImportDataViewModel : ObservableObject
                         continue;
                     }
 
-                    // Auto-match header
+                    // Auto-match header (prefer exact or sanitized exact match before prefix fallback)
                     var matchedHeader = PreviewColumns.FirstOrDefault(h =>
-                        h.Equals(vuCol, StringComparison.OrdinalIgnoreCase) ||
-                        h.StartsWith(vuCol + "#", StringComparison.OrdinalIgnoreCase) ||
-                        h.StartsWith(vuCol + "_", StringComparison.OrdinalIgnoreCase));
+                        h.Equals(vuCol, StringComparison.OrdinalIgnoreCase))
+                        ?? PreviewColumns.FirstOrDefault(h =>
+                            WellDataRepository.SanitizeIdentifier(h, 0).Equals(vuCol, StringComparison.OrdinalIgnoreCase))
+                        ?? PreviewColumns.FirstOrDefault(h =>
+                            h.StartsWith(vuCol + "#", StringComparison.OrdinalIgnoreCase) ||
+                            h.StartsWith(vuCol + "_", StringComparison.OrdinalIgnoreCase));
 
                     if (matchedHeader != null)
                     {

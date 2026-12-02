@@ -681,6 +681,102 @@ public partial class DashboardViewModel : ObservableObject
         }
     }
 
+    public Func<string, string, bool>? ConfirmDeleteHandler { get; set; }
+
+    [RelayCommand]
+    public Task DeleteTimeLogAsync(WellTreeNode? targetNode = null)
+        => DeleteLogAsync(targetNode, isTimeLog: true);
+
+    [RelayCommand]
+    public Task DeleteDepthLogAsync(WellTreeNode? targetNode = null)
+        => DeleteLogAsync(targetNode, isTimeLog: false);
+
+    private async Task DeleteLogAsync(WellTreeNode? targetNode, bool isTimeLog)
+    {
+        var node = targetNode ?? ContextSelectedNode ?? SelectedNode;
+        if (node == null || _session?.IsProjectOpen != true || _repository == null) return;
+
+        TimeLog? targetTimeLog = null;
+        DepthLog? targetDepthLog = null;
+        string displayName;
+
+        if (isTimeLog)
+        {
+            targetTimeLog = node.Tag as TimeLog;
+            if (targetTimeLog == null)
+            {
+                var timeLogs = await _repository.GetTimeLogsAsync();
+                targetTimeLog = timeLogs.FirstOrDefault(t => t.ObjectID == node.Name || t.nameLog == node.Name);
+            }
+            if (targetTimeLog == null) return;
+            displayName = string.IsNullOrWhiteSpace(targetTimeLog.nameLog) ? node.Name : targetTimeLog.nameLog;
+        }
+        else
+        {
+            targetDepthLog = node.Tag as DepthLog;
+            if (targetDepthLog == null)
+            {
+                var depthLogs = await _repository.GetDepthLogsAsync();
+                targetDepthLog = depthLogs.FirstOrDefault(d => d.ObjectID == node.Name || d.nameLog == node.Name);
+            }
+            if (targetDepthLog == null) return;
+            displayName = string.IsNullOrWhiteSpace(targetDepthLog.nameLog) ? node.Name : targetDepthLog.nameLog;
+        }
+
+        string logKind = isTimeLog ? "Timelog" : "Depthlog";
+        string caption = $"Delete {logKind}";
+        string message = $"Are you sure you want to delete {logKind.ToLowerInvariant()} \"{displayName}\"?\n\nThis will permanently remove the {logKind.ToLowerInvariant()} and all of its stored data from the database.";
+
+        bool confirmed;
+        if (ConfirmDeleteHandler != null)
+        {
+            confirmed = ConfirmDeleteHandler(message, caption);
+        }
+        else if (System.Windows.Application.Current != null)
+        {
+            confirmed = System.Windows.MessageBox.Show(
+                message,
+                caption,
+                System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Warning,
+                System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes;
+        }
+        else
+        {
+            confirmed = false;
+        }
+
+        if (!confirmed) return;
+
+        try
+        {
+            if (isTimeLog)
+                await _repository.DeleteTimeLogAsync(targetTimeLog!);
+            else
+                await _repository.DeleteDepthLogAsync(targetDepthLog!);
+        }
+        catch (Exception ex)
+        {
+            if (ConfirmDeleteHandler == null && System.Windows.Application.Current != null)
+            {
+                System.Windows.MessageBox.Show(
+                    $"Failed to delete {logKind.ToLowerInvariant()} \"{displayName}\":\n{ex.Message}",
+                    caption,
+                    System.Windows.MessageBoxButton.OK,
+                    System.Windows.MessageBoxImage.Error);
+            }
+            return;
+        }
+
+        if (ReferenceEquals(ContextSelectedNode, node))
+            ContextSelectedNode = null;
+        if (ReferenceEquals(SelectedNode, node))
+            SelectedNode = null;
+
+        _session?.NotifyDataChanged();
+        await RefreshAsync();
+    }
+
     [RelayCommand]
     public async Task ViewDataAsync(WellTreeNode? targetNode = null)
     {

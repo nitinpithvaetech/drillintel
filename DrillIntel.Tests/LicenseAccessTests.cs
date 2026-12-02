@@ -72,7 +72,7 @@ public class LicenseAccessTests
     }
 
     [Fact]
-    public async Task ExpiredDevelopmentBundleInDebug_EnforcesOptionB()
+    public async Task ExpiredPackagesInDebug_KeepLicenseDeactivatedAndUnrestricted()
     {
         var now = DateTimeOffset.Parse("2026-11-30T10:00:00Z");
         var expiry = now.AddHours(-1);
@@ -80,9 +80,19 @@ public class LicenseAccessTests
             utcNow: () => now,
             isDebugBuild: true,
             startOrContinueTrial: _ => throw new InvalidOperationException("Trial should not run in Debug"),
-            hasProductionPackage: () => false,
+            hasProductionPackage: () => true,
             hasDevelopmentBundle: () => true,
-            verifyProductionAsync: (_, _) => Task.FromResult<LicenseVerificationResult?>(null),
+            verifyProductionAsync: (_, _) => Task.FromResult<LicenseVerificationResult?>(new LicenseVerificationResult(
+                IsValid: false,
+                FailureReason: "The license term has expired.",
+                LicenseId: "LIC-PROD-EXP",
+                AcceptedRevision: 1,
+                EffectiveUtc: null,
+                StateWasPersisted: false,
+                Plan: "30-day",
+                LicenseExpiryUtc: expiry,
+                ActivationExpiryUtc: now.AddDays(5),
+                FailureKind: LicenseFailureKind.LicenseExpired)),
             verifyDevelopmentAsync: (_, _) => Task.FromResult<LicenseVerificationResult?>(new LicenseVerificationResult(
                 IsValid: false,
                 FailureReason: "The license term has expired.",
@@ -97,12 +107,14 @@ public class LicenseAccessTests
 
         service.Initialize();
         await service.RefreshAsync();
+        service.EvaluateRuntimeExpiration();
 
-        Assert.True(service.IsRestricted);
-        Assert.False(service.CanCreateProject);
-        Assert.False(service.CanImportData);
-        Assert.Contains("LIC-DEV-001", service.LicenseInformation);
-        Assert.Contains("Expired", service.LicenseInformation, StringComparison.OrdinalIgnoreCase);
+        Assert.False(service.IsRestricted);
+        Assert.True(service.CanCreateProject);
+        Assert.True(service.CanImportData);
+        Assert.False(service.IsBannerVisible);
+        Assert.False(service.IsRestrictionWarningBanner);
+        Assert.Equal("License: Deactivated (Debug mode)", service.LicenseInformation);
     }
 
     [Fact]

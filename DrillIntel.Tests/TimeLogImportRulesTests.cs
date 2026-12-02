@@ -753,12 +753,24 @@ public class TimeLogImportRulesTests : IDisposable
         var vm = new ImportDataViewModel(_session);
         vm.TypeOfDataInput = ImportDataType.TimeLogData;
 
+        var changedProps = new List<string>();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != null) changedProps.Add(e.PropertyName);
+        };
+
         vm.OperationType = OperationType.NewData;
         Assert.Contains("auto-mapped standard VuMax channels", vm.MappingSubtitle);
+        Assert.False(vm.IsTimeLogUpdating);
 
+        changedProps.Clear();
         vm.OperationType = OperationType.UpdateData;
         Assert.Contains("Only the DATE/TIME channel mapping is required", vm.MappingSubtitle);
         Assert.Contains("Unmapped existing columns retain current database values", vm.MappingSubtitle);
+        Assert.True(vm.ShowOperationMode);
+        Assert.True(vm.ShowUpdateExistingLog);
+        Assert.True(vm.IsTimeLogUpdating);
+        Assert.Contains(nameof(ImportDataViewModel.IsTimeLogUpdating), changedProps);
     }
 
     [Fact]
@@ -1972,6 +1984,144 @@ public class TimeLogImportRulesTests : IDisposable
         {
             if (File.Exists(csvPath1)) File.Delete(csvPath1);
             if (File.Exists(csvPath2)) File.Delete(csvPath2);
+        }
+    }
+
+    [Fact]
+    public async Task ImportTimelog_UpdateData_UsesDateTimeComparisonByDefault_AndHandlesDuplicateZeroDepthsAndDdMmYyyy()
+    {
+        var vmInitial = new ImportDataViewModel(_session)
+        {
+            SuppressMessageBoxes = true,
+            TypeOfDataInput = ImportDataType.TimeLogData,
+            OperationType = OperationType.NewData,
+            AutoRecalculateRigState = false,
+            NewWellName = "WellZeroDepth",
+            LogName = "LogZeroDepth"
+        };
+
+        string csvPath1 = Path.Combine(Path.GetTempPath(), $"timelog_zd_init_{Guid.NewGuid():N}.csv");
+        string csvPath2 = Path.Combine(Path.GetTempPath(), $"timelog_zd_upd_{Guid.NewGuid():N}.csv");
+        try
+        {
+            // Initial file: all DEPTH = 0, dd-MM-yyyy HH:mm timestamps, '#' columns & MSE ordering
+            File.WriteAllText(csvPath1,
+                "BPOS,MSE#10618943,CIRC,DATETIME,DEPTH,HKLD,MSE\n" +
+                "1.292,,5.66126,25-09-2013 15:10,0,68.25345,0\n" +
+                "1.292,,5.18547,25-09-2013 15:15,0,67.22181,10\n");
+
+            await vmInitial.ProcessFileAsync(csvPath1);
+            Assert.Equal(UpdateMethodType.DateTimeComaparision, vmInitial.UpdateMethod);
+            Assert.Equal(DateFormatType.DDMMYYYYFormat, vmInitial.DateFormat);
+            await vmInitial.SaveAsync();
+
+            var timeLogs = await _repo.GetTimeLogsAsync();
+            var existingLog = timeLogs.FirstOrDefault(l => l.nameLog == "LogZeroDepth");
+            Assert.NotNull(existingLog);
+
+            // Second update WITHOUT manually overriding UpdateMethod or DateFormat
+            var vmUpdate = new ImportDataViewModel(_session)
+            {
+                SuppressMessageBoxes = true,
+                TypeOfDataInput = ImportDataType.TimeLogData,
+                OperationType = OperationType.UpdateData,
+                AutoRecalculateRigState = false,
+                SelectedExistingTimeLog = existingLog
+            };
+
+            File.WriteAllText(csvPath2,
+                "BPOS,MSE#10618943,CIRC,DATETIME,DEPTH,HKLD,MSE\n" +
+                "2.5,,6.0,25-09-2013 15:10,0,75.0,42\n" +
+                "3.5,,7.0,25-09-2013 15:20,0,80.0,99\n");
+
+            await vmUpdate.ProcessFileAsync(csvPath2);
+            Assert.Equal(UpdateMethodType.DateTimeComaparision, vmUpdate.UpdateMethod);
+            Assert.Equal(DateFormatType.DDMMYYYYFormat, vmUpdate.DateFormat);
+
+            await vmUpdate.SaveAsync();
+
+            var conn = _session.GetConnection();
+            var rows = (await conn.QueryAsync<dynamic>($"SELECT DATETIME, BPOS, HKLD, MSE, MSE_10618943 FROM [{existingLog.__dataTableName}] ORDER BY DATETIME ASC;")).AsList();
+            Assert.Equal(3, rows.Count);
+            Assert.Equal("25-Sep-2013 15:10:00", (string)rows[0].DATETIME);
+            Assert.Equal(75.0, (double)rows[0].HKLD);
+            Assert.Equal(42.0, (double)rows[0].MSE);
+            Assert.Equal(67.22181, (double)rows[1].HKLD);
+            Assert.Equal("25-Sep-2013 15:20:00", (string)rows[2].DATETIME);
+            Assert.Equal(80.0, (double)rows[2].HKLD);
+        }
+        finally
+        {
+            if (File.Exists(csvPath1)) File.Delete(csvPath1);
+            if (File.Exists(csvPath2)) File.Delete(csvPath2);
+        }
+    }
+
+    [Fact]
+    public async Task StreamUpdateTimeDataAsync_FallsBackGracefully_WhenExistingTableHasDuplicateDateTimes()
+    {
+        string tableName = "timeLog_test_dup_dt";
+        var conn = _session.GetConnection();
+
+        // Non-unique index + duplicate DATETIME rows already present in table (cannot create UNIQUE INDEX)
+        await conn.ExecuteAsync($@"
+            CREATE TABLE [{tableName}] (
+                DATA_INDEX DECIMAL(8),
+                [DATETIME] DATETIME NOT NULL,
+                [DEPTH] DECIMAL(16,5),
+                [HKLD] DECIMAL(16,5),
+                [RPM] DECIMAL(16,5)
+            );
+            CREATE INDEX [{tableName}_PK] ON [{tableName}]([DATETIME]);
+            INSERT INTO [{tableName}] (DATA_INDEX, [DATETIME], [DEPTH], [HKLD], [RPM])
+            VALUES (1, '25-Sep-2013 15:10:00', 0.0, 50.0, 120.0);
+            INSERT INTO [{tableName}] (DATA_INDEX, [DATETIME], [DEPTH], [HKLD], [RPM])
+            VALUES (2, '25-Sep-2013 15:10:00', 0.0, 55.0, 121.0);");
+
+        string csvPath = Path.Combine(Path.GetTempPath(), $"timelog_dupdt_{Guid.NewGuid():N}.csv");
+        try
+        {
+            File.WriteAllText(csvPath,
+                "DATETIME,DEPTH,HKLD\n" +
+                "25-09-2013 15:10,0,77.5\n" +
+                "25-09-2013 15:15,10,88.5\n");
+
+            var mappings = new List<ChannelMapping>
+            {
+                new ChannelMapping { CsvColumnHeader = "DATETIME", MappedVumaxChannel = "DATETIME" },
+                new ChannelMapping { CsvColumnHeader = "DEPTH", MappedVumaxChannel = "DEPTH" },
+                new ChannelMapping { CsvColumnHeader = "HKLD", MappedVumaxChannel = "HKLD" }
+            };
+
+            var options = new TimeLogDateTimeOptions
+            {
+                DateFormat = DateFormatType.DDMMYYYYFormat
+            };
+
+            var result = await _repo.StreamUpdateTimeDataAsync(
+                tableName,
+                csvPath,
+                mappings,
+                columnHeadingRow: 1,
+                importFromRow: 2,
+                delimiter: ",",
+                worksheetName: null,
+                dateTimeOptions: options,
+                updateMethod: UpdateMethodType.DateTimeComaparision);
+
+            Assert.Equal(2, result.TotalRows);
+
+            var updatedExisting = (await conn.QueryAsync<dynamic>($"SELECT HKLD, RPM FROM [{tableName}] WHERE [DATETIME] = '25-Sep-2013 15:10:00';")).AsList();
+            Assert.Equal(2, updatedExisting.Count);
+            Assert.All(updatedExisting, r => Assert.Equal(77.5, (double)r.HKLD));
+
+            var insertedNew = (await conn.QueryAsync<dynamic>($"SELECT DEPTH, HKLD FROM [{tableName}] WHERE [DATETIME] = '25-Sep-2013 15:15:00';")).AsList();
+            Assert.Single(insertedNew);
+            Assert.Equal(88.5, (double)insertedNew[0].HKLD);
+        }
+        finally
+        {
+            if (File.Exists(csvPath)) File.Delete(csvPath);
         }
     }
 }

@@ -82,6 +82,23 @@
                     <materialDesign:PackIcon Kind="Sync" Width="18" Height="18" Foreground="#0284C7" />
                 </MenuItem.Icon>
             </MenuItem>
+            <Separator Visibility="{Binding PlacementTarget.DataContext.IsLogNode, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVisibilityConverter}}" />
+            <MenuItem Header="Delete Timelog"
+                      Command="{Binding PlacementTarget.Tag.DeleteTimeLogCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      Visibility="{Binding PlacementTarget.DataContext.Type, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource EnumToVisibilityConverter}, ConverterParameter=TimeLog}">
+                <MenuItem.Icon>
+                    <materialDesign:PackIcon Kind="DeleteOutline" Width="18" Height="18" Foreground="#DC2626" />
+                </MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Delete Depthlog"
+                      Command="{Binding PlacementTarget.Tag.DeleteDepthLogCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                      Visibility="{Binding PlacementTarget.DataContext.Type, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource EnumToVisibilityConverter}, ConverterParameter=DepthLog}">
+                <MenuItem.Icon>
+                    <materialDesign:PackIcon Kind="DeleteOutline" Width="18" Height="18" Foreground="#DC2626" />
+                </MenuItem.Icon>
+            </MenuItem>
         </ContextMenu>
     </UserControl.Resources>
 

@@ -157,5 +157,21 @@ namespace DrillIntel.Data.Objects.DataObjects.Models
                 return new DepthLog();
             }
         }
+
+        public bool Remove(IDataServiceDIntel objDataService, bool dropDataTable = true)
+        {
+            string lastError = "";
+            return Services.DepthLogService.RemoveDepthLog(objDataService, WellID, WellboreID, ObjectID, dropDataTable, ref lastError);
+        }
+
+        public static bool RemoveDepthLog(IDataServiceDIntel objDataService, string wellID, string wellboreID, string logID, bool dropDataTable, ref string lastError)
+        {
+            return Services.DepthLogService.RemoveDepthLog(objDataService, wellID, wellboreID, logID, dropDataTable, ref lastError);
+        }
+
+        public static bool RemoveDepthLog(IDataServiceDIntel objDataService, string logID, bool dropDataTable = true)
+        {
+            return Services.DepthLogService.RemoveDepthLog(objDataService, logID, dropDataTable);
+        }
     }
 }

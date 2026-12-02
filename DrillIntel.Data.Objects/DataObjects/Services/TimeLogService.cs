@@ -556,6 +556,21 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
                     dataTableName = Convert.ToString(dtObj) ?? "";
                 }
 
+                bool hasSummary = false;
+                try
+                {
+                    hasSummary = objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_TIME_LOG_SUMMARY';");
+                    if (string.IsNullOrWhiteSpace(dataTableName) && hasSummary)
+                    {
+                        var sumDtObj = objDataService.GetValue("SELECT DataTableName FROM VMX_TIME_LOG_SUMMARY WHERE LogId='" + logID.Replace("'", "''") + "' LIMIT 1;");
+                        if (sumDtObj != null && sumDtObj != DBNull.Value)
+                        {
+                            dataTableName = Convert.ToString(sumDtObj) ?? "";
+                        }
+                    }
+                }
+                catch { }
+
                 // 2. Delete metadata from VMX_TIME_LOG
                 objDataService.ExecuteNonQuery("DELETE FROM VMX_TIME_LOG WHERE " + whereClause + ";");
 
@@ -570,7 +585,6 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
                 // 4. Delete from VMX_TIME_LOG_SUMMARY if table exists
                 try
                 {
-                    bool hasSummary = objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_TIME_LOG_SUMMARY';");
                     if (hasSummary)
                     {
                         string sumWhere = "LogId='" + logID.Replace("'", "''") + "'";

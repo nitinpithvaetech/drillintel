@@ -883,5 +883,101 @@ public class EditTimeLogTests : IDisposable
 
         Assert.Equal("DEPTH * 2.5 + 10", vm.Expression);
     }
+
+    [Fact]
+    public async Task DashboardViewModel_DeleteTimeLogCommand_WhenCancelled_KeepsTimelogAndDataTable()
+    {
+        var (_, _, logId, tableName) = await SeedTimelogAsync(logName: "DeleteCancelTimeLog");
+        var conn = _session.GetConnection();
+
+        var dashboardVm = new DashboardViewModel(_session, _repo);
+        await dashboardVm.LoadDataAsync();
+
+        var timeLogNode = dashboardVm.WellTree
+            .SelectMany(w => w.Children)
+            .SelectMany(f => f.Children)
+            .FirstOrDefault(n => n.Type == WellTreeNodeType.TimeLog);
+
+        Assert.NotNull(timeLogNode);
+
+        string? capturedMessage = null;
+        string? capturedCaption = null;
+        dashboardVm.ConfirmDeleteHandler = (message, caption) =>
+        {
+            capturedMessage = message;
+            capturedCaption = caption;
+            return false;
+        };
+
+        await dashboardVm.DeleteTimeLogAsync(timeLogNode);
+
+        Assert.Equal("Delete Timelog", capturedCaption);
+        Assert.Contains("DeleteCancelTimeLog", capturedMessage);
+
+        var remainingCount = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM VMX_TIME_LOG WHERE LOG_ID = @logId;",
+            new { logId });
+        Assert.Equal(1, remainingCount);
+
+        var tableExists = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = @tableName;",
+            new { tableName });
+        Assert.Equal(1, tableExists);
+    }
+
+    [Fact]
+    public async Task DashboardViewModel_DeleteTimeLogCommand_WhenConfirmed_RemovesTimelogDropsTableAndUpdatesTree()
+    {
+        var (wellId, wellboreId, logId, tableName) = await SeedTimelogAsync(logName: "DeleteConfirmTimeLog");
+        var conn = _session.GetConnection();
+
+        var dashboardVm = new DashboardViewModel(_session, _repo);
+        await dashboardVm.LoadDataAsync();
+
+        var timeLogNode = dashboardVm.WellTree
+            .SelectMany(w => w.Children)
+            .SelectMany(f => f.Children)
+            .FirstOrDefault(n => n.Type == WellTreeNodeType.TimeLog);
+
+        Assert.NotNull(timeLogNode);
+        dashboardVm.SelectedNode = timeLogNode;
+        dashboardVm.ContextSelectedNode = timeLogNode;
+        dashboardVm.ConfirmDeleteHandler = (_, _) => true;
+
+        await dashboardVm.DeleteTimeLogAsync(timeLogNode);
+
+        var remainingCount = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM VMX_TIME_LOG WHERE WELL_ID = @wellId AND WELLBORE_ID = @wellboreId AND LOG_ID = @logId;",
+            new { wellId, wellboreId, logId });
+        Assert.Equal(0, remainingCount);
+
+        var remainingColumnsCount = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM VMX_TIME_LOG_COLUMNS WHERE WELL_ID = @wellId AND WELLBORE_ID = @wellboreId AND LOG_ID = @logId;",
+            new { wellId, wellboreId, logId });
+        Assert.Equal(0, remainingColumnsCount);
+
+        var tableExists = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = @tableName;",
+            new { tableName });
+        Assert.Equal(0, tableExists);
+
+        Assert.Null(dashboardVm.SelectedNode);
+        Assert.Null(dashboardVm.ContextSelectedNode);
+        Assert.Empty(dashboardVm.WellTree
+            .SelectMany(w => w.Children)
+            .SelectMany(f => f.Children)
+            .Where(n => n.Type == WellTreeNodeType.TimeLog));
+    }
+
+    [Fact]
+    public void ContextMenu_HasDeleteTimeLogOption_ForTimeLogTypeOnly()
+    {
+        var converter = new EnumToVisibilityConverter();
+
+        Assert.Equal(Visibility.Visible, converter.Convert(WellTreeNodeType.TimeLog, typeof(Visibility), "TimeLog", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(Visibility.Collapsed, converter.Convert(WellTreeNodeType.DepthLog, typeof(Visibility), "TimeLog", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(Visibility.Collapsed, converter.Convert(WellTreeNodeType.Well, typeof(Visibility), "TimeLog", System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(Visibility.Collapsed, converter.Convert(WellTreeNodeType.Folder, typeof(Visibility), "TimeLog", System.Globalization.CultureInfo.InvariantCulture));
+    }
 }
 

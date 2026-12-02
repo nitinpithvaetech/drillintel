@@ -2165,41 +2165,60 @@ public class WellDataRepository : IWellDataRepository
             }
         }
 
-        // 5. Ensure unique index on key column for UPSERT
+        // 5. Ensure unique index on key column for UPSERT; if duplicates already exist in the table,
+        // fall back to UPDATE + INSERT so ON CONFLICT never fails with missing UNIQUE constraint.
+        bool hasUniqueKeyIndex = false;
         try
         {
             using var idxCmd = connection.CreateCommand();
             idxCmd.CommandText = $"CREATE UNIQUE INDEX IF NOT EXISTS [{tableName}_{keyColName}_PK] ON [{tableName}]([{keyColName}]);";
             await idxCmd.ExecuteNonQueryAsync(cancellationToken);
+            hasUniqueKeyIndex = true;
         }
-        catch { }
-
-        // Construct UPSERT statement
-        string sql;
-        if (curvePlans.Count > 0)
+        catch
         {
-            var insertColNames = new List<string> { $"[{keyColName}]" };
-            var insertParamNames = new List<string> { "@pKey" };
-            var updateSetClauses = new List<string>();
-
-            for (int i = 0; i < curvePlans.Count; i++)
+            try
             {
-                insertColNames.Add($"[{curvePlans[i].DbColumnName}]");
-                insertParamNames.Add($"@p{i}");
-                updateSetClauses.Add($"[{curvePlans[i].DbColumnName}] = excluded.[{curvePlans[i].DbColumnName}]");
+                using var lookupIdxCmd = connection.CreateCommand();
+                lookupIdxCmd.CommandText = $"CREATE INDEX IF NOT EXISTS [{tableName}_{keyColName}_IDX] ON [{tableName}]([{keyColName}]);";
+                await lookupIdxCmd.ExecuteNonQueryAsync(cancellationToken);
             }
+            catch { }
+        }
 
-            sql = $"INSERT INTO [{tableName}] ({string.Join(", ", insertColNames)}) " +
+        // Construct UPSERT or fallback UPDATE/INSERT statements
+        var insertColNames = new List<string> { $"[{keyColName}]" };
+        var insertParamNames = new List<string> { "@pKey" };
+        var upsertSetClauses = new List<string>();
+        var directUpdateSetClauses = new List<string>();
+
+        for (int i = 0; i < curvePlans.Count; i++)
+        {
+            insertColNames.Add($"[{curvePlans[i].DbColumnName}]");
+            insertParamNames.Add($"@p{i}");
+            upsertSetClauses.Add($"[{curvePlans[i].DbColumnName}] = excluded.[{curvePlans[i].DbColumnName}]");
+            directUpdateSetClauses.Add($"[{curvePlans[i].DbColumnName}] = @p{i}");
+        }
+
+        string insertOnlySql = $"INSERT INTO [{tableName}] ({string.Join(", ", insertColNames)}) VALUES ({string.Join(", ", insertParamNames)});";
+        string primarySql;
+        if (hasUniqueKeyIndex)
+        {
+            primarySql = curvePlans.Count > 0
+                ? $"INSERT INTO [{tableName}] ({string.Join(", ", insertColNames)}) " +
                   $"VALUES ({string.Join(", ", insertParamNames)}) " +
-                  $"ON CONFLICT([{keyColName}]) DO UPDATE SET {string.Join(", ", updateSetClauses)};";
+                  $"ON CONFLICT([{keyColName}]) DO UPDATE SET {string.Join(", ", upsertSetClauses)};"
+                : $"INSERT OR IGNORE INTO [{tableName}] ([{keyColName}]) VALUES (@pKey);";
         }
         else
         {
-            sql = $"INSERT OR IGNORE INTO [{tableName}] ([{keyColName}]) VALUES (@pKey);";
+            primarySql = curvePlans.Count > 0
+                ? $"UPDATE [{tableName}] SET {string.Join(", ", directUpdateSetClauses)} WHERE [{keyColName}] = @pKey;"
+                : $"SELECT 1 FROM [{tableName}] WHERE [{keyColName}] = @pKey LIMIT 1;";
         }
 
         using var updateCmd = connection.CreateCommand();
-        updateCmd.CommandText = sql;
+        updateCmd.CommandText = primarySql;
 
         var pKey = updateCmd.CreateParameter();
         pKey.ParameterName = "@pKey";
@@ -2212,6 +2231,26 @@ public class WellDataRepository : IWellDataRepository
             p.ParameterName = $"@p{i}";
             updateCmd.Parameters.Add(p);
             curveParams[i] = p;
+        }
+
+        using var insertFallbackCmd = hasUniqueKeyIndex ? null : connection.CreateCommand();
+        DbParameter? pInsertKey = null;
+        DbParameter[]? insertCurveParams = null;
+        if (insertFallbackCmd != null)
+        {
+            insertFallbackCmd.CommandText = insertOnlySql;
+            pInsertKey = insertFallbackCmd.CreateParameter();
+            pInsertKey.ParameterName = "@pKey";
+            insertFallbackCmd.Parameters.Add(pInsertKey);
+
+            insertCurveParams = new DbParameter[curvePlans.Count];
+            for (int i = 0; i < curvePlans.Count; i++)
+            {
+                var p = insertFallbackCmd.CreateParameter();
+                p.ParameterName = $"@p{i}";
+                insertFallbackCmd.Parameters.Add(p);
+                insertCurveParams[i] = p;
+            }
         }
 
         // 6. Stream rows and execute update
@@ -2229,6 +2268,10 @@ public class WellDataRepository : IWellDataRepository
 
         DbTransaction? transaction = connection.BeginTransaction();
         updateCmd.Transaction = transaction;
+        if (insertFallbackCmd != null)
+        {
+            insertFallbackCmd.Transaction = transaction;
+        }
 
         try
         {
@@ -2311,7 +2354,26 @@ public class WellDataRepository : IWellDataRepository
                 }
 
                 if (isRowValid) validRows++;
-                updateCmd.ExecuteNonQuery();
+                if (hasUniqueKeyIndex)
+                {
+                    updateCmd.ExecuteNonQuery();
+                }
+                else
+                {
+                    bool needInsert = curvePlans.Count > 0
+                        ? updateCmd.ExecuteNonQuery() == 0
+                        : updateCmd.ExecuteScalar() == null;
+
+                    if (needInsert && insertFallbackCmd != null && pInsertKey != null && insertCurveParams != null)
+                    {
+                        pInsertKey.Value = pKey.Value;
+                        for (int i = 0; i < curvePlans.Count; i++)
+                        {
+                            insertCurveParams[i].Value = curveParams[i].Value;
+                        }
+                        insertFallbackCmd.ExecuteNonQuery();
+                    }
+                }
 
                 if (totalRows % batchSize == 0)
                 {
@@ -2319,6 +2381,10 @@ public class WellDataRepository : IWellDataRepository
                     transaction.Dispose();
                     transaction = connection.BeginTransaction();
                     updateCmd.Transaction = transaction;
+                    if (insertFallbackCmd != null)
+                    {
+                        insertFallbackCmd.Transaction = transaction;
+                    }
 
                     progress?.Report(new ImportProgressReport
                     {
@@ -3230,6 +3296,89 @@ public class WellDataRepository : IWellDataRepository
         }
 
         return list;
+    }
+
+    public async Task DeleteTimeLogAsync(TimeLog log)
+    {
+        if (log == null) throw new ArgumentNullException(nameof(log));
+        if (!_session.IsProjectOpen)
+            throw new InvalidOperationException("No project is currently loaded.");
+
+        var dataService = _session.GetDataService();
+        var connection = _session.GetConnection();
+
+        string lastError = string.Empty;
+        bool removed = TimeLogService.RemoveTimeLog(dataService, log.WellID, log.WellboreID, log.ObjectID, dropDataTable: true, ref lastError);
+        if (!removed)
+        {
+            throw new InvalidOperationException($"Failed to delete TimeLog: {lastError}");
+        }
+
+        // Ensure summary and physical table cleanup even if loaded from fallback summary or mismatched Well/Wellbore IDs
+        if (!string.IsNullOrWhiteSpace(log.__dataTableName))
+        {
+            try
+            {
+                await connection.ExecuteAsync($"DROP TABLE IF EXISTS [{log.__dataTableName.Replace("]", "]]")}];");
+            }
+            catch { }
+        }
+
+        try
+        {
+            var hasSummary = await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='VMX_TIME_LOG_SUMMARY';");
+            if (hasSummary > 0)
+            {
+                await connection.ExecuteAsync(
+                    "DELETE FROM VMX_TIME_LOG_SUMMARY WHERE LogId = @LogId OR (@DataTableName != '' AND DataTableName = @DataTableName);",
+                    new { LogId = log.ObjectID, DataTableName = log.__dataTableName ?? string.Empty });
+            }
+        }
+        catch { }
+
+        try { await connection.ExecuteAsync("PRAGMA wal_checkpoint(FULL);"); } catch { }
+    }
+
+    public async Task DeleteDepthLogAsync(DepthLog log)
+    {
+        if (log == null) throw new ArgumentNullException(nameof(log));
+        if (!_session.IsProjectOpen)
+            throw new InvalidOperationException("No project is currently loaded.");
+
+        var dataService = _session.GetDataService();
+        var connection = _session.GetConnection();
+
+        string lastError = string.Empty;
+        bool removed = DepthLogService.RemoveDepthLog(dataService, log.WellID, log.WellboreID, log.ObjectID, dropDataTable: true, ref lastError);
+        if (!removed)
+        {
+            throw new InvalidOperationException($"Failed to delete DepthLog: {lastError}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(log.__dataTableName))
+        {
+            try
+            {
+                await connection.ExecuteAsync($"DROP TABLE IF EXISTS [{log.__dataTableName.Replace("]", "]]")}];");
+            }
+            catch { }
+        }
+
+        try
+        {
+            var hasSummary = await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='VMX_DEPTH_LOG_SUMMARY';");
+            if (hasSummary > 0)
+            {
+                await connection.ExecuteAsync(
+                    "DELETE FROM VMX_DEPTH_LOG_SUMMARY WHERE LogId = @LogId OR (@DataTableName != '' AND DataTableName = @DataTableName);",
+                    new { LogId = log.ObjectID, DataTableName = log.__dataTableName ?? string.Empty });
+            }
+        }
+        catch { }
+
+        try { await connection.ExecuteAsync("PRAGMA wal_checkpoint(FULL);"); } catch { }
     }
 }
 

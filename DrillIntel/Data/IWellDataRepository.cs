@@ -80,11 +80,13 @@ public interface IWellDataRepository
     Task<TimeLog?> GetTimeLogAsync(string logId);
     Task<List<LogChannel>> GetLogChannelsAsync(string logId, string? dataTableName);
     Task SaveTimeLogAsync(TimeLog log, List<LogChannel> channels);
+    Task DeleteTimeLogAsync(TimeLog log);
 
     // --- [NEW LOGIC (DepthLog & LogChannel methods from DrillIntel.Data.Objects)] ---
     Task<DepthLog?> GetDepthLogAsync(string logId);
     Task<List<LogChannel>> GetDepthLogChannelsAsync(string logId, string? dataTableName);
     Task SaveDepthLogAsync(DepthLog log, List<LogChannel> channels);
+    Task DeleteDepthLogAsync(DepthLog log);
     Task<List<DepthLogOption>> GetDepthLogsForLinkingAsync(string? wellId = null, string? wellboreId = null, string? excludeLogId = null);
 
     // --- [OLD LOGIC (Legacy metadata methods maintained for backwards compatibility)] ---

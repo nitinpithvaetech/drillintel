@@ -904,6 +904,93 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
             return SaveDepthLog(objDataService, log, log.LogCurves.Values, ref lastError);
         }
 
+        /// <summary>
+        /// Deletes a DepthLog, its channels, summary metadata, and physical depth-series table.
+        /// </summary>
+        public static bool RemoveDepthLog(IDataServiceDIntel objDataService, string wellID, string wellboreID, string logID, bool dropDataTable, ref string lastError)
+        {
+            if (objDataService == null)
+            {
+                lastError = "Data service is not initialized.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(logID))
+            {
+                lastError = "LogID cannot be empty.";
+                return false;
+            }
+
+            try
+            {
+                string safeLogId = logID.Replace("'", "''");
+                string whereClause = "LOG_ID='" + safeLogId + "'";
+                if (!string.IsNullOrWhiteSpace(wellID))
+                    whereClause += " AND WELL_ID='" + wellID.Replace("'", "''") + "'";
+                if (!string.IsNullOrWhiteSpace(wellboreID))
+                    whereClause += " AND WELLBORE_ID='" + wellboreID.Replace("'", "''") + "'";
+
+                // 1. Discover data table name before deleting metadata
+                string dataTableName = "";
+                var dtObj = objDataService.GetValue("SELECT DATA_TABLE_NAME FROM VMX_DEPTH_LOG WHERE " + whereClause + " LIMIT 1;");
+                if (dtObj != null && dtObj != DBNull.Value)
+                {
+                    dataTableName = Convert.ToString(dtObj) ?? "";
+                }
+
+                bool hasSummary = objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_DEPTH_LOG_SUMMARY';");
+                if (string.IsNullOrWhiteSpace(dataTableName) && hasSummary)
+                {
+                    var sumDtObj = objDataService.GetValue("SELECT DataTableName FROM VMX_DEPTH_LOG_SUMMARY WHERE LogId='" + safeLogId + "' LIMIT 1;");
+                    if (sumDtObj != null && sumDtObj != DBNull.Value)
+                    {
+                        dataTableName = Convert.ToString(sumDtObj) ?? "";
+                    }
+                }
+
+                // 2. Delete metadata from VMX_DEPTH_LOG
+                objDataService.ExecuteNonQuery("DELETE FROM VMX_DEPTH_LOG WHERE " + whereClause + ";");
+
+                // 3. Delete channel definitions from VMX_DEPTH_LOG_COLUMNS
+                if (objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_DEPTH_LOG_COLUMNS';"))
+                {
+                    objDataService.ExecuteNonQuery("DELETE FROM VMX_DEPTH_LOG_COLUMNS WHERE " + whereClause + ";");
+                }
+
+                // 4. Delete from VMX_DEPTH_LOG_SUMMARY if table exists
+                if (hasSummary)
+                {
+                    try
+                    {
+                        string sumWhere = "LogId='" + safeLogId + "'";
+                        if (!string.IsNullOrWhiteSpace(dataTableName))
+                            sumWhere += " OR DataTableName='" + dataTableName.Replace("'", "''") + "'";
+                        objDataService.ExecuteNonQuery("DELETE FROM VMX_DEPTH_LOG_SUMMARY WHERE " + sumWhere + ";");
+                    }
+                    catch { }
+                }
+
+                // 5. Drop physical depth-series data table if requested
+                if (dropDataTable && !string.IsNullOrWhiteSpace(dataTableName))
+                {
+                    objDataService.ExecuteNonQuery("DROP TABLE IF EXISTS [" + dataTableName.Replace("'", "''") + "];");
+                }
+
+                return true;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message + ":" + ex.StackTrace;
+                return false;
+            }
+        }
+
+        public static bool RemoveDepthLog(IDataServiceDIntel objDataService, string logID, bool dropDataTable = true)
+        {
+            string lastError = "";
+            return RemoveDepthLog(objDataService, "", "", logID, dropDataTable, ref lastError);
+        }
+
         private static DepthLog MapRowToDepthLog(DataRow row)
         {
             var log = new DepthLog
