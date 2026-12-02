@@ -584,4 +584,194 @@ public class DepthLogUpdateTests : IDisposable
             File.Delete(updateCsv);
         }
     }
+
+    [Fact]
+    public async Task ViewModel_SwitchToDepthLog_PreservesUpdateModeAndUpdatesIsDepthLogUpdating()
+    {
+        string initialCsv = Path.Combine(Path.GetTempPath(), $"vm_switch_{Guid.NewGuid():N}.csv");
+        File.WriteAllText(initialCsv, "DEPTH,ROP\n100.0,10.0\n");
+
+        try
+        {
+            var initialLogs = await _depthLogService.ImportFromFileAsync(initialCsv, new DepthLogImportOptions
+            {
+                LogName = "Switch_DepthLog",
+                WellName = "Well_Switch",
+                ColumnHeadingRow = 1,
+                ImportFromRow = 2
+            });
+
+            var vm = new ImportDataViewModel(_session);
+            vm.TypeOfDataInput = ImportDataType.TimeLogData;
+            vm.OperationType = OperationType.UpdateData;
+
+            vm.TypeOfDataInput = ImportDataType.DepthLogData;
+            vm.SelectedExistingDepthLog = initialLogs[0];
+
+            Assert.True(vm.ShowOperationMode);
+            Assert.True(vm.ShowUpdateExistingLog);
+            Assert.Equal(OperationType.UpdateData, vm.OperationType);
+            Assert.Equal(UpdateMethodType.DepthComparision, vm.UpdateMethod);
+            Assert.True(vm.IsDepthLogUpdating);
+            Assert.False(vm.IsTimeLogUpdating);
+            Assert.Equal("Switch_DepthLog", vm.SelectedExistingLogName);
+            Assert.Equal(initialLogs[0].__dataTableName, vm.SelectedExistingLogTableName);
+        }
+        finally
+        {
+            if (File.Exists(initialCsv)) File.Delete(initialCsv);
+        }
+    }
+
+    [Fact]
+    public async Task ViewModel_DepthLog_EndToEndUpdate_ExactAndSanitizedMatch_PreservesUnmapped()
+    {
+        string initialCsv = Path.Combine(Path.GetTempPath(), $"vm_dl_init_{Guid.NewGuid():N}.csv");
+        string updateCsv = Path.Combine(Path.GetTempPath(), $"vm_dl_upd_{Guid.NewGuid():N}.csv");
+
+        File.WriteAllText(initialCsv,
+            "DEPTH,ROP,ROP (AVG),HKLD\n" +
+            "1000.0,10.0,11.0,120.0\n" +
+            "1001.0,12.0,13.0,125.0\n");
+
+        File.WriteAllText(updateCsv,
+            "MD_SRC,ROP_EXTRA,ROP,ROP (AVG),NEW_EXTRA_CURVE\n" +
+            "1000.0,999.0,55.5,66.6,777.0\n" +
+            "1002.0,999.0,75.5,86.6,777.0\n");
+
+        try
+        {
+            var initialLogs = await _depthLogService.ImportFromFileAsync(initialCsv, new DepthLogImportOptions
+            {
+                LogName = "VM_DepthUpdate_Log",
+                WellName = "Well_VM_DepthUpdate",
+                ColumnHeadingRow = 1,
+                ImportFromRow = 2
+            });
+            var existingLog = initialLogs[0];
+            string targetTable = existingLog.__dataTableName;
+
+            var vm = new ImportDataViewModel(_session)
+            {
+                SuppressMessageBoxes = true,
+                TypeOfDataInput = ImportDataType.DepthLogData,
+                OperationType = OperationType.UpdateData,
+                SelectedExistingDepthLog = existingLog
+            };
+
+            await vm.ProcessFileAsync(updateCsv);
+            int attempts = 0;
+            while (vm.IsLoading && attempts++ < 100)
+            {
+                await Task.Delay(50);
+            }
+
+            var depthMap = vm.ColumnMappings.First(m => m.VuMaxColumnID == "DEPTH");
+            depthMap.SourceColumnName = "MD_SRC";
+
+            await vm.SaveAsync();
+
+            var cols = await _repo.GetTableColumnsAsync(targetTable);
+            Assert.DoesNotContain("NEW_EXTRA_CURVE", cols, StringComparer.OrdinalIgnoreCase);
+
+            var conn = _session.GetConnection();
+            string sanitizedAvgCol = WellDataRepository.SanitizeIdentifier("ROP (AVG)", 0);
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = $"SELECT ROP, [{sanitizedAvgCol}], HKLD FROM [{targetTable}] WHERE DEPTH = 1000.0;";
+                using var rdr = cmd.ExecuteReader();
+                Assert.True(rdr.Read());
+                Assert.Equal(55.5, Convert.ToDouble(rdr["ROP"]));
+                Assert.Equal(66.6, Convert.ToDouble(rdr[sanitizedAvgCol]));
+                Assert.Equal(120.0, Convert.ToDouble(rdr["HKLD"]));
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = $"SELECT ROP, [{sanitizedAvgCol}], HKLD FROM [{targetTable}] WHERE DEPTH = 1002.0;";
+                using var rdr = cmd.ExecuteReader();
+                Assert.True(rdr.Read());
+                Assert.Equal(75.5, Convert.ToDouble(rdr["ROP"]));
+                Assert.Equal(86.6, Convert.ToDouble(rdr[sanitizedAvgCol]));
+                Assert.True(rdr.IsDBNull(2));
+            }
+        }
+        finally
+        {
+            if (File.Exists(initialCsv)) File.Delete(initialCsv);
+            if (File.Exists(updateCsv)) File.Delete(updateCsv);
+        }
+    }
+
+    [Fact]
+    public async Task StreamUpdateDepthDataAsync_FallsBackGracefully_WhenExistingTableHasDuplicateDepths()
+    {
+        string tableName = "depthLog_test_dup_depth";
+        var conn = _session.GetConnection();
+
+        using (var setupCmd = conn.CreateCommand())
+        {
+            setupCmd.CommandText = $@"
+                CREATE TABLE [{tableName}] (
+                    DATA_INDEX DECIMAL(8),
+                    [DEPTH] REAL NOT NULL,
+                    [ROP] REAL,
+                    [HKLD] REAL
+                );
+                CREATE INDEX [{tableName}_PK] ON [{tableName}]([DEPTH]);
+                INSERT INTO [{tableName}] (DATA_INDEX, [DEPTH], [ROP], [HKLD]) VALUES (1, 1000.0, 10.0, 50.0);
+                INSERT INTO [{tableName}] (DATA_INDEX, [DEPTH], [ROP], [HKLD]) VALUES (2, 1000.0, 12.0, 55.0);";
+            setupCmd.ExecuteNonQuery();
+        }
+
+        string csvPath = Path.Combine(Path.GetTempPath(), $"depthlog_dup_{Guid.NewGuid():N}.csv");
+        try
+        {
+            File.WriteAllText(csvPath,
+                "DEPTH,ROP\n" +
+                "1000.0,77.5\n" +
+                "1005.0,88.5\n");
+
+            var mappings = new List<ChannelMapping>
+            {
+                new ChannelMapping { CsvColumnHeader = "DEPTH", MappedVumaxChannel = "DEPTH" },
+                new ChannelMapping { CsvColumnHeader = "ROP", MappedVumaxChannel = "ROP" }
+            };
+
+            var result = await _repo.StreamUpdateDepthDataAsync(
+                tableName,
+                csvPath,
+                mappings,
+                columnHeadingRow: 1,
+                importFromRow: 2);
+
+            Assert.Equal(2, result.TotalRows);
+
+            using (var checkCmd = conn.CreateCommand())
+            {
+                checkCmd.CommandText = $"SELECT ROP, HKLD FROM [{tableName}] WHERE [DEPTH] = 1000.0;";
+                using var rdr = checkCmd.ExecuteReader();
+                int count = 0;
+                while (rdr.Read())
+                {
+                    count++;
+                    Assert.Equal(77.5, Convert.ToDouble(rdr["ROP"]));
+                }
+                Assert.Equal(2, count);
+            }
+
+            using (var checkNewCmd = conn.CreateCommand())
+            {
+                checkNewCmd.CommandText = $"SELECT ROP, HKLD FROM [{tableName}] WHERE [DEPTH] = 1005.0;";
+                using var rdr = checkNewCmd.ExecuteReader();
+                Assert.True(rdr.Read());
+                Assert.Equal(88.5, Convert.ToDouble(rdr["ROP"]));
+                Assert.True(rdr.IsDBNull(1));
+            }
+        }
+        finally
+        {
+            if (File.Exists(csvPath)) File.Delete(csvPath);
+        }
+    }
 }

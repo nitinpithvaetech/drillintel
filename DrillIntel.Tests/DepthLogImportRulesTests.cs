@@ -63,7 +63,7 @@ public class DepthLogImportRulesTests : IDisposable
     }
 
     [Fact]
-    public void OperationMode_VisibleForTimelog_HiddenForDepthLog()
+    public void OperationMode_VisibleForTimelogAndDepthLog_HiddenForOtherTypes()
     {
         var vm = new ImportDataViewModel(_session);
 
@@ -72,6 +72,14 @@ public class DepthLogImportRulesTests : IDisposable
         Assert.True(vm.ShowOperationMode);
 
         vm.TypeOfDataInput = ImportDataType.DepthLogData;
+        Assert.True(vm.ShowUpdateExistingLog);
+        Assert.True(vm.ShowOperationMode);
+
+        vm.TypeOfDataInput = ImportDataType.TrajectoryData;
+        Assert.False(vm.ShowUpdateExistingLog);
+        Assert.False(vm.ShowOperationMode);
+
+        vm.TypeOfDataInput = ImportDataType.MudLogData;
         Assert.False(vm.ShowUpdateExistingLog);
         Assert.False(vm.ShowOperationMode);
     }

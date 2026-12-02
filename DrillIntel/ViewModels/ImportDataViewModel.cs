@@ -272,7 +272,8 @@ public partial class ImportDataViewModel : ObservableObject
     public bool ShowDateTimeSettings => TypeOfDataInput == ImportDataType.TimeLogData;
     public bool IsDepthLog => TypeOfDataInput == ImportDataType.DepthLogData;
     public bool IsTimeLog => TypeOfDataInput == ImportDataType.TimeLogData;
-    public bool ShowUpdateExistingLog => TypeOfDataInput != ImportDataType.DepthLogData;
+    public bool ShowUpdateExistingLog =>
+        TypeOfDataInput == ImportDataType.TimeLogData || TypeOfDataInput == ImportDataType.DepthLogData;
     public bool ShowOperationMode => ShowUpdateExistingLog;
 
     public ImportDataType TypeOfDataInput
@@ -285,13 +286,17 @@ public partial class ImportDataViewModel : ObservableObject
             if (value == ImportDataType.TimeLogData)
             {
                 UpdateMethod = UpdateMethodType.DateTimeComaparision;
+                if (OperationType == OperationType.UpdateData && SelectedExistingTimeLog == null && ExistingTimeLogs.Count > 0)
+                {
+                    SelectedExistingTimeLog = ExistingTimeLogs.FirstOrDefault();
+                }
             }
             else if (value == ImportDataType.DepthLogData)
             {
                 UpdateMethod = UpdateMethodType.DepthComparision;
-                if (OperationType == OperationType.UpdateData)
+                if (OperationType == OperationType.UpdateData && SelectedExistingDepthLog == null && ExistingDepthLogs.Count > 0)
                 {
-                    OperationType = OperationType.NewData;
+                    SelectedExistingDepthLog = ExistingDepthLogs.FirstOrDefault();
                 }
             }
             if (value == ImportDataType.DepthLogData || value == ImportDataType.TimeLogData)
@@ -937,7 +942,7 @@ public partial class ImportDataViewModel : ObservableObject
 
             if (!ColumnHeadingRow.HasValue || ColumnHeadingRow.Value <= 0)
             {
-                MessageBox.Show(
+                ShowMessageBox(
                     $"Please specify 'Column Heading Row'. Column Heading Row is mandatory for {logTypeName} import.",
                     "Import Data",
                     MessageBoxButton.OK,
@@ -947,7 +952,7 @@ public partial class ImportDataViewModel : ObservableObject
 
             if (!ImportFromRow.HasValue || ImportFromRow.Value <= 0)
             {
-                MessageBox.Show(
+                ShowMessageBox(
                     $"Please specify 'Import from Row'. Import from Row is mandatory for {logTypeName} import.",
                     "Import Data",
                     MessageBoxButton.OK,
@@ -1616,6 +1621,52 @@ public partial class ImportDataViewModel : ObservableObject
         }
     }
 
+    private void AppendAutoAlignedUpdateMappings(
+        List<ChannelMapping> updateMappings,
+        IEnumerable<string> existingCols,
+        Func<string, bool> shouldSkipColumn)
+    {
+        foreach (var vuCol in existingCols)
+        {
+            if (shouldSkipColumn(vuCol))
+            {
+                continue;
+            }
+
+            var explicitMap = ColumnMappings.FirstOrDefault(m =>
+                m.VuMaxColumnID.Equals(vuCol, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(m.SourceColumnName));
+
+            if (explicitMap != null)
+            {
+                updateMappings.Add(new ChannelMapping
+                {
+                    CsvColumnHeader = explicitMap.SourceColumnName ?? "",
+                    MappedVumaxChannel = vuCol
+                });
+                continue;
+            }
+
+            // Prefer exact match, then sanitized header match, before prefix fallback.
+            var matchedHeader = PreviewColumns.FirstOrDefault(h =>
+                h.Equals(vuCol, StringComparison.OrdinalIgnoreCase))
+                ?? PreviewColumns.FirstOrDefault(h =>
+                    WellDataRepository.SanitizeIdentifier(h, 0).Equals(vuCol, StringComparison.OrdinalIgnoreCase))
+                ?? PreviewColumns.FirstOrDefault(h =>
+                    h.StartsWith(vuCol + "#", StringComparison.OrdinalIgnoreCase) ||
+                    h.StartsWith(vuCol + "_", StringComparison.OrdinalIgnoreCase));
+
+            if (matchedHeader != null)
+            {
+                updateMappings.Add(new ChannelMapping
+                {
+                    CsvColumnHeader = matchedHeader,
+                    MappedVumaxChannel = vuCol
+                });
+            }
+        }
+    }
+
     internal async Task SaveAsync()
     {
         if (string.IsNullOrEmpty(FileName))
@@ -1762,7 +1813,7 @@ public partial class ImportDataViewModel : ObservableObject
             {
                 if (SelectedExistingDepthLog == null)
                 {
-                    MessageBox.Show("Please select an existing DepthLog to update.", "Import Data", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    ShowMessageBox("Please select an existing DepthLog to update.", "Import Data", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
@@ -1771,7 +1822,7 @@ public partial class ImportDataViewModel : ObservableObject
 
                 if (depthMapping == null || string.IsNullOrWhiteSpace(depthMapping.SourceColumnName))
                 {
-                    MessageBox.Show(
+                    ShowMessageBox(
                         $"You must map and select {depthMapping?.VuMaxColumnID ?? depthMnemonic} channel. Please map and select the depth channel to continue",
                         "Import Data",
                         MessageBoxButton.OK,
@@ -1788,37 +1839,21 @@ public partial class ImportDataViewModel : ObservableObject
                 // Do not create any new columns.
                 // Do not alter existing column names in the target table (e.g., depthLog11026259#41675093).
                 // Unmapped columns retain their database values.
+                string depthTargetCol = depthMapping?.VuMaxColumnID ?? "DEPTH";
                 var updateMappings = new List<ChannelMapping>
                 {
                     new ChannelMapping
                     {
                         CsvColumnHeader = depthMapping?.SourceColumnName ?? "",
-                        MappedVumaxChannel = depthMapping?.VuMaxColumnID ?? "DEPTH"
+                        MappedVumaxChannel = depthTargetCol
                     }
                 };
 
-                foreach (var vuCol in existingCols)
-                {
-                    if (vuCol.Equals(depthMapping?.VuMaxColumnID ?? "DEPTH", StringComparison.OrdinalIgnoreCase) ||
-                        vuCol.Equals("DATA_INDEX", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var matchedHeader = PreviewColumns.FirstOrDefault(h =>
-                        h.Equals(vuCol, StringComparison.OrdinalIgnoreCase) ||
-                        h.StartsWith(vuCol + "#", StringComparison.OrdinalIgnoreCase) ||
-                        h.StartsWith(vuCol + "_", StringComparison.OrdinalIgnoreCase));
-
-                    if (matchedHeader != null)
-                    {
-                        updateMappings.Add(new ChannelMapping
-                        {
-                            CsvColumnHeader = matchedHeader,
-                            MappedVumaxChannel = vuCol
-                        });
-                    }
-                }
+                AppendAutoAlignedUpdateMappings(
+                    updateMappings,
+                    existingCols,
+                    vuCol => vuCol.Equals(depthTargetCol, StringComparison.OrdinalIgnoreCase) ||
+                             vuCol.Equals("DATA_INDEX", StringComparison.OrdinalIgnoreCase));
 
                 var updateProgress = new Progress<ImportProgressReport>(report =>
                 {
@@ -1862,7 +1897,7 @@ public partial class ImportDataViewModel : ObservableObject
                     await _repository.LogDepthLogAsync(SelectedExistingDepthLog);
                     _session.NotifyDataChanged();
 
-                    MessageBox.Show($"Update successful!\n\nRecords Processed: {updateResult.TotalRows:N0}\nQC Score: {updateResult.QcScore:F1}%\nTarget Table: {updateTargetTableName}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
+                    ShowMessageBox($"Update successful!\n\nRecords Processed: {updateResult.TotalRows:N0}\nQC Score: {updateResult.QcScore:F1}%\nTarget Table: {updateTargetTableName}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
 
                 ColumnMappings.Clear();
@@ -1880,7 +1915,7 @@ public partial class ImportDataViewModel : ObservableObject
             {
                 if (SelectedExistingTimeLog == null)
                 {
-                    MessageBox.Show("Please select an existing TimeLog to update.", "Import Data", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    ShowMessageBox("Please select an existing TimeLog to update.", "Import Data", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
 
@@ -1954,60 +1989,14 @@ public partial class ImportDataViewModel : ObservableObject
                 }
 
                 // Auto-align other existing table columns against file headers
-                foreach (var vuCol in existingCols)
-                {
-                    if (vuCol.Equals("DATETIME", StringComparison.OrdinalIgnoreCase) ||
-                        vuCol.Equals("DATA_INDEX", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    if (isUpdateSplitDt &&
-                        (vuCol.Equals("DATE", StringComparison.OrdinalIgnoreCase) ||
-                         vuCol.Equals("TIME", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        continue;
-                    }
-
-                    if (UpdateMethod == UpdateMethodType.DepthComparision &&
-                        vuCol.Equals("DEPTH", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    // Check explicit user mapping
-                    var explicitMap = ColumnMappings.FirstOrDefault(m =>
-                        m.VuMaxColumnID.Equals(vuCol, StringComparison.OrdinalIgnoreCase) &&
-                        !string.IsNullOrWhiteSpace(m.SourceColumnName));
-
-                    if (explicitMap != null)
-                    {
-                        updateMappings.Add(new ChannelMapping
-                        {
-                            CsvColumnHeader = explicitMap.SourceColumnName ?? "",
-                            MappedVumaxChannel = vuCol
-                        });
-                        continue;
-                    }
-
-                    // Auto-match header (prefer exact or sanitized exact match before prefix fallback)
-                    var matchedHeader = PreviewColumns.FirstOrDefault(h =>
-                        h.Equals(vuCol, StringComparison.OrdinalIgnoreCase))
-                        ?? PreviewColumns.FirstOrDefault(h =>
-                            WellDataRepository.SanitizeIdentifier(h, 0).Equals(vuCol, StringComparison.OrdinalIgnoreCase))
-                        ?? PreviewColumns.FirstOrDefault(h =>
-                            h.StartsWith(vuCol + "#", StringComparison.OrdinalIgnoreCase) ||
-                            h.StartsWith(vuCol + "_", StringComparison.OrdinalIgnoreCase));
-
-                    if (matchedHeader != null)
-                    {
-                        updateMappings.Add(new ChannelMapping
-                        {
-                            CsvColumnHeader = matchedHeader,
-                            MappedVumaxChannel = vuCol
-                        });
-                    }
-                }
+                AppendAutoAlignedUpdateMappings(
+                    updateMappings,
+                    existingCols,
+                    vuCol =>
+                        vuCol.Equals("DATETIME", StringComparison.OrdinalIgnoreCase) ||
+                        vuCol.Equals("DATA_INDEX", StringComparison.OrdinalIgnoreCase) ||
+                        (isUpdateSplitDt && (vuCol.Equals("DATE", StringComparison.OrdinalIgnoreCase) || vuCol.Equals("TIME", StringComparison.OrdinalIgnoreCase))) ||
+                        (UpdateMethod == UpdateMethodType.DepthComparision && vuCol.Equals("DEPTH", StringComparison.OrdinalIgnoreCase)));
 
                 var updateProgress = new Progress<ImportProgressReport>(report =>
                 {

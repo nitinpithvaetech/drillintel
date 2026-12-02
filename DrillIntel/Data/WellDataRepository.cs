@@ -1780,39 +1780,92 @@ public class WellDataRepository : IWellDataRepository
             }
         }
 
-        // 5. Build Targeted Parameterized SQL
-        // Ensure unique index on DEPTH exists for upsert
+        // 5. Ensure unique index on DEPTH exists for UPSERT; if duplicates already exist in the table
+        // (or an existing non-unique index prevents ON CONFLICT), fall back to UPDATE + INSERT.
+        string depthDbCol = existingTableCols.FirstOrDefault(c => c.Equals("DEPTH", StringComparison.OrdinalIgnoreCase)) ?? "DEPTH";
+        bool hasUniqueKeyIndex = false;
         try
         {
-            using var idxCmd = connection.CreateCommand();
-            idxCmd.CommandText = $"CREATE UNIQUE INDEX IF NOT EXISTS [{tableName}_PK] ON [{tableName}](DEPTH);";
-            await idxCmd.ExecuteNonQueryAsync(cancellationToken);
+            using var idxListCmd = connection.CreateCommand();
+            idxListCmd.CommandText = $"PRAGMA index_list([{tableName}]);";
+            using var idxRdr = await idxListCmd.ExecuteReaderAsync(cancellationToken);
+            while (await idxRdr.ReadAsync(cancellationToken))
+            {
+                bool isUnique = Convert.ToInt32(idxRdr["unique"]) == 1;
+                string? idxName = idxRdr["name"]?.ToString();
+                if (!isUnique || string.IsNullOrWhiteSpace(idxName)) continue;
+
+                using var infoCmd = connection.CreateCommand();
+                infoCmd.CommandText = $"PRAGMA index_info([{idxName.Replace("'", "''")}]);";
+                using var infoRdr = await infoCmd.ExecuteReaderAsync(cancellationToken);
+                var colsInIdx = new List<string>();
+                while (await infoRdr.ReadAsync(cancellationToken))
+                {
+                    string? colName = infoRdr["name"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(colName))
+                    {
+                        colsInIdx.Add(colName);
+                    }
+                }
+                if (colsInIdx.Count == 1 && colsInIdx[0].Equals(depthDbCol, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasUniqueKeyIndex = true;
+                    break;
+                }
+            }
         }
         catch { }
 
-        // Construct UPSERT statement:
-        // Only updates the mapped VuMax columns; unmapped columns retain their database values.
-        string sql;
-        if (curvePlans.Count > 0)
+        if (!hasUniqueKeyIndex)
         {
-            var insertColNames = new List<string> { "[DEPTH]" };
-            var insertParamNames = new List<string> { "@pDepth" };
-            var updateSetClauses = new List<string>();
-
-            for (int i = 0; i < curvePlans.Count; i++)
+            try
             {
-                insertColNames.Add($"[{curvePlans[i].DbColumnName}]");
-                insertParamNames.Add($"@p{i}");
-                updateSetClauses.Add($"[{curvePlans[i].DbColumnName}] = excluded.[{curvePlans[i].DbColumnName}]");
+                using var idxCmd = connection.CreateCommand();
+                idxCmd.CommandText = $"CREATE UNIQUE INDEX IF NOT EXISTS [{tableName}_{depthDbCol}_PK] ON [{tableName}]([{depthDbCol}]);";
+                await idxCmd.ExecuteNonQueryAsync(cancellationToken);
+                hasUniqueKeyIndex = true;
             }
+            catch
+            {
+                try
+                {
+                    using var lookupIdxCmd = connection.CreateCommand();
+                    lookupIdxCmd.CommandText = $"CREATE INDEX IF NOT EXISTS [{tableName}_{depthDbCol}_IDX] ON [{tableName}]([{depthDbCol}]);";
+                    await lookupIdxCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+                catch { }
+            }
+        }
 
-            sql = $"INSERT INTO [{tableName}] ({string.Join(", ", insertColNames)}) VALUES ({string.Join(", ", insertParamNames)}) " +
-                  $"ON CONFLICT([DEPTH]) DO UPDATE SET {string.Join(", ", updateSetClauses)};";
+        // Construct UPSERT or fallback UPDATE/INSERT statement:
+        // Only updates the mapped VuMax columns; unmapped columns retain their database values.
+        var insertColNames = new List<string> { $"[{depthDbCol}]" };
+        var insertParamNames = new List<string> { "@pDepth" };
+        var upsertSetClauses = new List<string>();
+        var directUpdateSetClauses = new List<string>();
+
+        for (int i = 0; i < curvePlans.Count; i++)
+        {
+            insertColNames.Add($"[{curvePlans[i].DbColumnName}]");
+            insertParamNames.Add($"@p{i}");
+            upsertSetClauses.Add($"[{curvePlans[i].DbColumnName}] = excluded.[{curvePlans[i].DbColumnName}]");
+            directUpdateSetClauses.Add($"[{curvePlans[i].DbColumnName}] = @p{i}");
+        }
+
+        string insertOnlySql = $"INSERT INTO [{tableName}] ({string.Join(", ", insertColNames)}) VALUES ({string.Join(", ", insertParamNames)});";
+        string sql;
+        if (hasUniqueKeyIndex)
+        {
+            sql = curvePlans.Count > 0
+                ? $"INSERT INTO [{tableName}] ({string.Join(", ", insertColNames)}) VALUES ({string.Join(", ", insertParamNames)}) " +
+                  $"ON CONFLICT([{depthDbCol}]) DO UPDATE SET {string.Join(", ", upsertSetClauses)};"
+                : $"INSERT OR IGNORE INTO [{tableName}] ([{depthDbCol}]) VALUES (@pDepth);";
         }
         else
         {
-            // Only DEPTH is mapped
-            sql = $"INSERT OR IGNORE INTO [{tableName}] ([DEPTH]) VALUES (@pDepth);";
+            sql = curvePlans.Count > 0
+                ? $"UPDATE [{tableName}] SET {string.Join(", ", directUpdateSetClauses)} WHERE [{depthDbCol}] = @pDepth;"
+                : $"SELECT 1 FROM [{tableName}] WHERE [{depthDbCol}] = @pDepth LIMIT 1;";
         }
 
         using var updateCmd = connection.CreateCommand();
@@ -1831,6 +1884,26 @@ public class WellDataRepository : IWellDataRepository
             curveParams[i] = p;
         }
 
+        using var insertFallbackCmd = hasUniqueKeyIndex ? null : connection.CreateCommand();
+        DbParameter? pInsertDepth = null;
+        DbParameter[]? insertCurveParams = null;
+        if (insertFallbackCmd != null)
+        {
+            insertFallbackCmd.CommandText = insertOnlySql;
+            pInsertDepth = insertFallbackCmd.CreateParameter();
+            pInsertDepth.ParameterName = "@pDepth";
+            insertFallbackCmd.Parameters.Add(pInsertDepth);
+
+            insertCurveParams = new DbParameter[curvePlans.Count];
+            for (int i = 0; i < curvePlans.Count; i++)
+            {
+                var p = insertFallbackCmd.CreateParameter();
+                p.ParameterName = $"@p{i}";
+                insertFallbackCmd.Parameters.Add(p);
+                insertCurveParams[i] = p;
+            }
+        }
+
         // 6. Stream rows and execute update
         int totalRows = 0;
         int validRows = 0;
@@ -1844,6 +1917,10 @@ public class WellDataRepository : IWellDataRepository
 
         DbTransaction? transaction = connection.BeginTransaction();
         updateCmd.Transaction = transaction;
+        if (insertFallbackCmd != null)
+        {
+            insertFallbackCmd.Transaction = transaction;
+        }
 
         try
         {
@@ -1861,7 +1938,7 @@ public class WellDataRepository : IWellDataRepository
                 }
 
                 pDepth.Value = dblDepth;
-                bool isRowValid = true;
+                bool isRowValid = !double.IsNaN(dblDepth) && !double.IsInfinity(dblDepth) && dblDepth >= 0;
 
                 if (!firstDepth.HasValue) firstDepth = dblDepth;
                 if (prevDepth.HasValue && calculatedStep == null)
@@ -1891,6 +1968,7 @@ public class WellDataRepository : IWellDataRepository
                     else if (double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblVal))
                     {
                         curveParams[i].Value = dblVal;
+                        if (double.IsNaN(dblVal) || double.IsInfinity(dblVal)) isRowValid = false;
                         if (curvePlans[i].IsHookloadColumn && dblVal < 0) isRowValid = false;
                     }
                     else
@@ -1900,7 +1978,26 @@ public class WellDataRepository : IWellDataRepository
                 }
 
                 if (isRowValid) validRows++;
-                updateCmd.ExecuteNonQuery();
+                if (hasUniqueKeyIndex)
+                {
+                    updateCmd.ExecuteNonQuery();
+                }
+                else
+                {
+                    bool needInsert = curvePlans.Count > 0
+                        ? updateCmd.ExecuteNonQuery() == 0
+                        : updateCmd.ExecuteScalar() == null;
+
+                    if (needInsert && insertFallbackCmd != null && pInsertDepth != null && insertCurveParams != null)
+                    {
+                        pInsertDepth.Value = pDepth.Value;
+                        for (int i = 0; i < curvePlans.Count; i++)
+                        {
+                            insertCurveParams[i].Value = curveParams[i].Value;
+                        }
+                        insertFallbackCmd.ExecuteNonQuery();
+                    }
+                }
 
                 if (totalRows % batchSize == 0)
                 {
@@ -1908,6 +2005,10 @@ public class WellDataRepository : IWellDataRepository
                     transaction.Dispose();
                     transaction = connection.BeginTransaction();
                     updateCmd.Transaction = transaction;
+                    if (insertFallbackCmd != null)
+                    {
+                        insertFallbackCmd.Transaction = transaction;
+                    }
 
                     progress?.Report(new ImportProgressReport
                     {
@@ -1949,6 +2050,7 @@ public class WellDataRepository : IWellDataRepository
         {
             TableName = tableName,
             TotalRows = totalRows,
+            ValidRows = validRows,
             QcScore = finalQcScore,
             MinDepth = minDepth,
             MaxDepth = maxDepth,
