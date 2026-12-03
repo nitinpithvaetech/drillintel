@@ -66,6 +66,8 @@ namespace DrillIntel.Data.Objects.DataObjects.Models.Common
         public const string DayTimeFrom = "DayTimeFrom";
         public const string DayTimeTo = "DayTimeTo";
         public const string DoNotPerformSlideCleanup = "DoNotPerformSlideCleanup";
+        public const string ImportMinChannelQcPercent = "ImportMinChannelQcPercent";
+        public const string ImportRequireAllChannelsMapped = "ImportRequireAllChannelsMapped";
         #endregion
 
         #region Default Settings Definitions

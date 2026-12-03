@@ -201,6 +201,31 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
+
+                        <!-- Data Import Quality Threshold Card -->
+                        <Border Style="{StaticResource SettingCard}">
+                            <StackPanel>
+                                <TextBlock Text="DATA IMPORT QUALITY THRESHOLD" Style="{StaticResource CardHeader}" />
+
+                                <Grid Margin="0,4,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="280" />
+                                        <ColumnDefinition Width="140" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Minimum Required Channel QC (%):" VerticalAlignment="Center"
+                                               ToolTip="Each required channel must exceed this QC percentage (0-100, default 98) to allow TimeLog or DepthLog import. Set 0 to disable QC blocking." />
+                                    <TextBox Grid.Column="1" Text="{Binding ImportMinChannelQcPercent, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource MaterialDesignOutlinedTextBox}" Padding="8,4" />
+                                    <TextBlock Grid.Column="2" Text="Key: ImportMinChannelQcPercent" Style="{StaticResource KeyBadge}" Margin="12,0,0,0" />
+                                </Grid>
+
+                                <CheckBox Content="Require all default/required channels to be mapped (otherwise check QC only for mapped required channels)"
+                                          IsChecked="{Binding ImportRequireAllChannelsMapped}"
+                                          Margin="0,6,0,0"
+                                          ToolTip="Key: ImportRequireAllChannelsMapped" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

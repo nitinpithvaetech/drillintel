@@ -694,7 +694,7 @@ public partial class MainViewModel : ObservableObject
         var well = await EnsureProjectWellAsync();
         if (well == null) return;
 
-        var vm = new ImportDataViewModel(_session);
+        var vm = new ImportDataViewModel(_session, _appDatabaseService ?? (Application.Current != null ? App.AppDatabaseService : null));
         var window = new DrillIntel.Views.ImportDataWindow
         {
             DataContext = vm,
@@ -729,7 +729,7 @@ public partial class MainViewModel : ObservableObject
         var well = await EnsureProjectWellAsync();
         if (well == null) return;
 
-        var vm = new ImportDataViewModel(_session)
+        var vm = new ImportDataViewModel(_session, _appDatabaseService ?? (Application.Current != null ? App.AppDatabaseService : null))
         {
             TypeOfDataInput = DrillIntel.Models.ImportDataType.DepthLogData
         };
@@ -1504,7 +1504,11 @@ public partial class MainViewModel : ObservableObject
             Owner = Application.Current?.MainWindow
         };
         _activeDQIExplorerWindow = window;
-        window.Closed += (_, _) => _activeDQIExplorerWindow = null;
+        window.Closed += (_, _) =>
+        {
+            _activeDQIExplorerWindow = null;
+            _session.NotifyDataChanged();
+        };
         window.Show();
         await Task.CompletedTask;
     }

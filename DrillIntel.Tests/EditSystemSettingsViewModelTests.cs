@@ -65,6 +65,8 @@ public class EditSystemSettingsViewModelTests : IDisposable
         vm.PageSize = "Letter";
         vm.Orientation = "Portrait";
         vm.LeftMargin = 20.0;
+        vm.ImportMinChannelQcPercent = 92.5;
+        vm.ImportRequireAllChannelsMapped = true;
 
         bool? closeResult = null;
         vm.RequestClose += (res) => closeResult = res;
@@ -90,6 +92,8 @@ public class EditSystemSettingsViewModelTests : IDisposable
         Assert.Equal("Letter", reloadedSettings.getSetting(SystemSettings.PageSize));
         Assert.Equal("Portrait", reloadedSettings.getSetting(SystemSettings.Orientation));
         Assert.Equal(20.0, reloadedSettings.getNumericSetting(SystemSettings.LeftMargin));
+        Assert.Equal(92.5, reloadedSettings.getNumericSetting(SystemSettings.ImportMinChannelQcPercent));
+        Assert.True(reloadedSettings.getBooleanSetting(SystemSettings.ImportRequireAllChannelsMapped));
     }
 
     [Fact]

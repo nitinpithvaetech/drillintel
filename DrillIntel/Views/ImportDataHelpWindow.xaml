@@ -70,6 +70,8 @@
                                    TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
                         <TextBlock Text="• Mandatory Index Channels: TimeLogs require a valid Date/Time mapping (DATETIME, or separate DATE and TIME columns). DepthLogs require a DEPTH channel."
                                    TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• Required Channel QC Threshold: Required channels (DATETIME, DEPTH, HKLD, RPM, SPPA, BPOS, CIRC, STOR, HDTH for TimeLog; DEPTH for DepthLog) must exceed the configured QC % (default &gt; 98% in Setup → System Settings) to import."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
                         <TextBlock Text="• Import from Row / Heading Row: Enter 1-based row numbers for where headers and data start, then click Apply (or press Enter) to refresh the preview and auto-mapping."
                                    TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
                         <TextBlock Text="• DateTime Settings (TimeLog only): Enable 'Date Time in separate columns' when Date and Time appear in different columns. Column numbers (Date Col No / Time Col No) are 0-based (first column is 0). Choose the matching Date Format."

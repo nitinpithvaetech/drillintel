@@ -46,7 +46,12 @@ namespace DrillIntel.Services
         {
             var ds = _session.GetDataService();
             var processor = new DQIProcessor(ds);
-            return await processor.ProcessWellDQIAsync(wellId, progress, ct);
+            bool success = await processor.ProcessWellDQIAsync(wellId, progress, ct);
+            if (success)
+            {
+                _session.NotifyDataChanged();
+            }
+            return success;
         }
     }
 }

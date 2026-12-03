@@ -208,14 +208,36 @@
 
                                         <!-- Name & Subtitle -->
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                <Border Margin="6,0,0,0" Padding="5,1" CornerRadius="8"
+                                                        Background="#DBEAFE" BorderBrush="#93C5FD" BorderThickness="1"
+                                                        VerticalAlignment="Center"
+                                                        Visibility="{Binding IsPrimary, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                        ToolTip="Primary Log">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <materialDesign:PackIcon Kind="Star" Width="10" Height="10" Foreground="#1D4ED8" VerticalAlignment="Center" Margin="0,0,3,0" />
+                                                        <TextBlock Text="Primary" FontSize="10" FontWeight="Bold" Foreground="#1D4ED8" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
                                             <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="Gray" Visibility="{Binding Subtitle, Converter={StaticResource StringToVisibilityConverter}}" />
                                         </StackPanel>
 
-                                        <!-- Badge -->
-                                        <Border Grid.Column="2" Margin="8,0,0,0" Padding="6,1" CornerRadius="10" Background="#EEEEEE" VerticalAlignment="Center" Visibility="{Binding Badge, Converter={StaticResource StringToVisibilityConverter}}">
-                                            <TextBlock Text="{Binding Badge}" FontSize="11" Foreground="#616161" FontWeight="Medium" />
-                                        </Border>
+                                        <!-- Badges (Count / Field + DQI Overall Index) -->
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Margin="8,0,0,0" Padding="6,1" CornerRadius="10" Background="#EEEEEE" VerticalAlignment="Center" Visibility="{Binding Badge, Converter={StaticResource StringToVisibilityConverter}}">
+                                                <TextBlock Text="{Binding Badge}" FontSize="11" Foreground="#616161" FontWeight="Medium" />
+                                            </Border>
+                                            <Border Margin="6,0,0,0" Padding="6,1" CornerRadius="10"
+                                                    Background="{Binding DqiBadgeBackground}"
+                                                    VerticalAlignment="Center"
+                                                    Visibility="{Binding DqiBadge, Converter={StaticResource StringToVisibilityConverter}}"
+                                                    ToolTip="{Binding DqiToolTip}">
+                                                <TextBlock Text="{Binding DqiBadge}" FontSize="10.5" FontWeight="Bold"
+                                                           Foreground="{Binding DqiBadgeForeground}" />
+                                            </Border>
+                                        </StackPanel>
                                     </Grid>
                                 </HierarchicalDataTemplate>
                             </TreeView.ItemTemplate>

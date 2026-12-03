@@ -48,6 +48,12 @@ public partial class EditSystemSettingsViewModel : ObservableObject
 
     [ObservableProperty]
     private int _waitTime = 30;
+
+    [ObservableProperty]
+    private double _importMinChannelQcPercent = 98.0;
+
+    [ObservableProperty]
+    private bool _importRequireAllChannelsMapped = false;
     #endregion
 
     #region Tab 2: Log Rates & Alarms Properties
@@ -323,6 +329,26 @@ public partial class EditSystemSettingsViewModel : ObservableObject
             if (bm > 0) BottomMargin = bm;
 
             ShareBroomstickDocuments = _systemSettings.getBooleanSetting(SystemSettings.ShareBroomstickDouments);
+
+            string rawQcThreshold = _systemSettings.getSetting(SystemSettings.ImportMinChannelQcPercent);
+            if (!string.IsNullOrWhiteSpace(rawQcThreshold) &&
+                double.TryParse(rawQcThreshold, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double parsedQc))
+            {
+                ImportMinChannelQcPercent = Math.Clamp(parsedQc, 0.0, 100.0);
+            }
+            else
+            {
+                ImportMinChannelQcPercent = 98.0;
+            }
+
+            if (_systemSettings.settings.ContainsKey(SystemSettings.ImportRequireAllChannelsMapped))
+            {
+                ImportRequireAllChannelsMapped = _systemSettings.getBooleanSetting(SystemSettings.ImportRequireAllChannelsMapped);
+            }
+            else
+            {
+                ImportRequireAllChannelsMapped = false;
+            }
         }
         catch (Exception ex)
         {
@@ -352,6 +378,15 @@ public partial class EditSystemSettingsViewModel : ObservableObject
             _systemSettings.setSetting(SystemSettings.DataPageSize, DataPageSize.ToString());
             _systemSettings.setSetting(SystemSettings.OverlapSize, OverlapSize.ToString());
             _systemSettings.setSetting(SystemSettings.WaitTime, WaitTime.ToString());
+
+            double clampedQcThreshold = Math.Clamp(ImportMinChannelQcPercent, 0.0, 100.0);
+            ImportMinChannelQcPercent = clampedQcThreshold;
+            _systemSettings.setSetting(
+                SystemSettings.ImportMinChannelQcPercent,
+                clampedQcThreshold.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            _systemSettings.setSetting(
+                SystemSettings.ImportRequireAllChannelsMapped,
+                ImportRequireAllChannelsMapped.ToString());
 
             // 2. Log Rates & Alarms
             _systemSettings.setSetting(SystemSettings.TimeLogFrequency, TimeLogFrequency.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -445,6 +480,8 @@ public partial class EditSystemSettingsViewModel : ObservableObject
         DataPageSize = 5000;
         OverlapSize = 100;
         WaitTime = 30;
+        ImportMinChannelQcPercent = 98.0;
+        ImportRequireAllChannelsMapped = false;
 
         TimeLogFrequency = 5.0;
         DepthLogFrequency = 0.5;

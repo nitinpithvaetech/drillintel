@@ -30,6 +30,7 @@ public partial class WellTreeNode : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsLogNode))]
     [NotifyPropertyChangedFor(nameof(HasContextMenu))]
     [NotifyPropertyChangedFor(nameof(IsLinkedTimeLog))]
+    [NotifyPropertyChangedFor(nameof(IsPrimary))]
     private WellTreeNodeType _type;
 
     public bool IsWellNode => Type == WellTreeNodeType.Well;
@@ -59,9 +60,19 @@ public partial class WellTreeNode : ObservableObject
         }
     }
 
+    public bool IsPrimary =>
+        (Type == WellTreeNodeType.TimeLog && Tag is TimeLog tl && tl.PrimaryLog) ||
+        (Type == WellTreeNodeType.DepthLog && Tag is DepthLog dl && dl.PrimaryLog);
+
     public void NotifyLinkedStatusChanged()
     {
         OnPropertyChanged(nameof(IsLinkedTimeLog));
+        OnPropertyChanged(nameof(IsPrimary));
+    }
+
+    public void NotifyPrimaryStatusChanged()
+    {
+        OnPropertyChanged(nameof(IsPrimary));
     }
 
     [ObservableProperty]
@@ -77,10 +88,23 @@ public partial class WellTreeNode : ObservableObject
     private string _badge = string.Empty;
 
     [ObservableProperty]
+    private string _dqiBadge = string.Empty;
+
+    [ObservableProperty]
+    private string _dqiBadgeBackground = "#F1F5F9";
+
+    [ObservableProperty]
+    private string _dqiBadgeForeground = "#475569";
+
+    [ObservableProperty]
+    private string _dqiToolTip = string.Empty;
+
+    [ObservableProperty]
     private bool _isExpanded = true;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLinkedTimeLog))]
+    [NotifyPropertyChangedFor(nameof(IsPrimary))]
     private object? _tag;
 
     public ObservableCollection<WellTreeNode> Children { get; } = new();

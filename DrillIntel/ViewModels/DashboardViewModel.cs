@@ -18,6 +18,7 @@ public partial class DashboardViewModel : ObservableObject
 {
     private readonly ProjectSession? _session;
     private readonly IWellDataRepository? _repository;
+    private readonly System.Threading.SemaphoreSlim _loadDataLock = new(1, 1);
 
     [ObservableProperty]
     private string _qcStatus = "N/A";
@@ -235,14 +236,7 @@ public partial class DashboardViewModel : ObservableObject
     {
         if (System.Windows.Application.Current?.Dispatcher?.CheckAccess() == false)
         {
-            var op = System.Windows.Application.Current.Dispatcher.InvokeAsync(RefreshAsync);
-            _ = Task.Delay(250).ContinueWith(_ =>
-            {
-                if (op.Status == System.Windows.Threading.DispatcherOperationStatus.Pending)
-                {
-                    _ = RefreshAsync();
-                }
-            });
+            System.Windows.Application.Current.Dispatcher.InvokeAsync(RefreshAsync);
         }
         else
         {
@@ -266,6 +260,7 @@ public partial class DashboardViewModel : ObservableObject
             return;
         }
 
+        await _loadDataLock.WaitAsync();
         try
         {
             IsLoading = true;
@@ -291,6 +286,48 @@ public partial class DashboardViewModel : ObservableObject
                 (string.IsNullOrEmpty(dl.__dataTableName) || (!timeTables.Contains(dl.__dataTableName) && !dl.__dataTableName.StartsWith("timeLog", StringComparison.OrdinalIgnoreCase)))
             ).ToList();
 
+            string dqiBadge = "DQI: N/A";
+            string dqiBg = "#F1F5F9";
+            string dqiFg = "#64748B";
+            string dqiTip = "DQI Overall Index not calculated yet. Open DQI Explorer to process.";
+
+            if (projectWell != null && !string.IsNullOrWhiteSpace(projectWell.ObjectID))
+            {
+                try
+                {
+                    var ds = _session.GetDataService();
+                    if (ds != null && ds.TableExists("eVuMaxWellDQI"))
+                    {
+                        var safeWellId = projectWell.ObjectID.Replace("'", "''");
+                        var countVal = ds.GetValue($"SELECT COUNT(*) FROM eVuMaxWellDQI WHERE WellId = '{safeWellId}';");
+                        if (countVal != null && Convert.ToInt64(countVal) > 0)
+                        {
+                            var dqiRepo = new DQIRepository(_session);
+                            var avg = await dqiRepo.GetWellAverageIndicesAsync(projectWell.ObjectID);
+                            double overallDqi = avg.OverallAvg;
+                            dqiBadge = $"DQI: {overallDqi:F2}%";
+                            dqiTip = $"DQI Overall Index: {overallDqi:F2}% (Consistency: {avg.ConsistencyAvg:F2}%, Frequency: {avg.FrequencyAvg:F2}%, Accuracy: {avg.AccuracyAvg:F2}%)";
+                            if (overallDqi >= 90.0)
+                            {
+                                dqiBg = "#DCFCE7";
+                                dqiFg = "#15803D";
+                            }
+                            else if (overallDqi >= 75.0)
+                            {
+                                dqiBg = "#FEF3C7";
+                                dqiFg = "#B45309";
+                            }
+                            else
+                            {
+                                dqiBg = "#FEE2E2";
+                                dqiFg = "#B91C1C";
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
             string? prevSelectedLogId = (SelectedNode?.Tag as TimeLog)?.ObjectID;
             string? prevSelectedName = SelectedNode?.Name;
 
@@ -309,6 +346,10 @@ public partial class DashboardViewModel : ObservableObject
                     IconKind = "Factory",
                     IconColor = "#2196F3",
                     Badge = projectWell.FieldName,
+                    DqiBadge = dqiBadge,
+                    DqiBadgeBackground = dqiBg,
+                    DqiBadgeForeground = dqiFg,
+                    DqiToolTip = dqiTip,
                     Tag = projectWell,
                     IsExpanded = true
                 };
@@ -480,6 +521,7 @@ public partial class DashboardViewModel : ObservableObject
         finally
         {
             IsLoading = false;
+            _loadDataLock.Release();
         }
     }
 

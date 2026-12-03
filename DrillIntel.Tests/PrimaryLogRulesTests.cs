@@ -248,5 +248,67 @@ public class PrimaryLogRulesTests : IDisposable
         Assert.False(canDelete);
         Assert.False(canAdd);
     }
+
+    [Fact]
+    public async Task DashboardViewModel_MarksPrimaryLogsAndDqiOverallIndex_OnWellTree()
+    {
+        var ds = _session.GetDataService();
+        var conn = _session.GetConnection();
+        var well = new Well
+        {
+            ObjectID = "W-TREE",
+            name = "Tree Well",
+            field = "North Field"
+        };
+        var wellbore = new Wellbore
+        {
+            ObjectID = "WB-TREE",
+            WellID = "W-TREE",
+            nameWell = "Tree Well",
+            name = "Main Bore"
+        };
+        well.wellbores["WB-TREE"] = wellbore;
+        well.__timeLogWellboreID = "WB-TREE";
+        await _repo.SaveProjectWellAsync(well);
+
+        string err = "";
+        var t1 = new TimeLog { ObjectID = "TL-P", WellID = "W-TREE", WellboreID = "WB-TREE", nameLog = "PrimaryTime", PrimaryLog = true };
+        var t2 = new TimeLog { ObjectID = "TL-S", WellID = "W-TREE", WellboreID = "WB-TREE", nameLog = "SecondaryTime", PrimaryLog = false };
+        var d1 = new DepthLog { ObjectID = "DL-P", WellID = "W-TREE", WellboreID = "WB-TREE", nameLog = "PrimaryDepth", PrimaryLog = true };
+        var d2 = new DepthLog { ObjectID = "DL-S", WellID = "W-TREE", WellboreID = "WB-TREE", nameLog = "SecondaryDepth", PrimaryLog = false };
+        Assert.True(TimeLogService.addTimeLog(ds, t1, ref err), err);
+        Assert.True(TimeLogService.addTimeLog(ds, t2, ref err), err);
+        Assert.True(DepthLogService.AddDepthLog(ds, d1, ref err), err);
+        Assert.True(DepthLogService.AddDepthLog(ds, d2, ref err), err);
+
+        var dashVm = new DashboardViewModel(_session, _repo);
+        await dashVm.LoadDataAsync();
+
+        var wellNode = Assert.Single(dashVm.WellTree);
+        Assert.Equal("DQI: N/A", wellNode.DqiBadge);
+
+        var timeFolder = wellNode.Children.First(c => c.Name == "Timelogs");
+        var depthFolder = wellNode.Children.First(c => c.Name == "Depthlogs");
+        Assert.True(timeFolder.Children.First(c => c.Name == "PrimaryTime").IsPrimary);
+        Assert.False(timeFolder.Children.First(c => c.Name == "SecondaryTime").IsPrimary);
+        Assert.True(depthFolder.Children.First(c => c.Name == "PrimaryDepth").IsPrimary);
+        Assert.False(depthFolder.Children.First(c => c.Name == "SecondaryDepth").IsPrimary);
+
+        // Seed DQI Overall Index rows (Cons=90, Freq=95, Accr=92.5 -> OverallAvg=92.50%)
+        await conn.ExecuteAsync(@"
+            CREATE TABLE IF NOT EXISTS eVuMaxWellDQI (WellId TEXT, Mnemonic TEXT, ConsIdx REAL, FreqIdx REAL, AccrIdx REAL, DQI REAL);
+            INSERT INTO eVuMaxWellDQI (WellId, Mnemonic, ConsIdx, FreqIdx, AccrIdx, DQI)
+            VALUES ('W-TREE', 'HKLD', 90.0, 95.0, 92.5, 92.5);");
+
+        await dashVm.LoadDataAsync();
+        var updatedWellNode = Assert.Single(dashVm.WellTree);
+        Assert.Equal("DQI: 92.50%", updatedWellNode.DqiBadge);
+        Assert.Equal("#DCFCE7", updatedWellNode.DqiBadgeBackground);
+
+        // Concurrent RefreshAsync + NotifyDataChanged (simulating EditTimeLogAsync) must not duplicate WellTree
+        _session.NotifyDataChanged();
+        await Task.WhenAll(dashVm.RefreshAsync(), dashVm.RefreshAsync(), dashVm.LoadDataAsync());
+        Assert.Single(dashVm.WellTree);
+    }
 }
 

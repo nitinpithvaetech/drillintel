@@ -24,6 +24,11 @@ public partial class ImportDataViewModel : ObservableObject
     private readonly IWellDataRepository _repository;
     private readonly ProjectSession _session;
     private readonly ImportDepthLogService _depthLogService;
+    private readonly IAppDatabaseService? _appDatabaseService;
+
+    public double? OverrideMinChannelQcPercent { get; set; }
+    public bool? OverrideRequireAllChannelsMapped { get; set; }
+    public ImportChannelQcValidationResult? LastChannelQcValidationResult { get; private set; }
 
     public event EventHandler? RequestClose;
 
@@ -52,9 +57,10 @@ public partial class ImportDataViewModel : ObservableObject
         set => SetProperty(ref _hasMultipleWorksheets, value);
     }
 
-    public ImportDataViewModel(ProjectSession session)
+    public ImportDataViewModel(ProjectSession session, IAppDatabaseService? appDatabaseService = null)
     {
         _session = session;
+        _appDatabaseService = appDatabaseService;
         _importService = new CsvImportService();
         _repository = new WellDataRepository(_session);
         _depthLogService = new ImportDepthLogService(_repository);
@@ -615,6 +621,28 @@ public partial class ImportDataViewModel : ObservableObject
         set => SetProperty(ref _previewRows, value);
     }
     public ObservableCollection<ColumnMappingRow> ColumnMappings { get; } = new();
+
+    private ImportQcPolicy ResolveImportQcPolicy()
+    {
+        IDataServiceDIntel? settingsDs = null;
+        try
+        {
+            if (_appDatabaseService != null)
+            {
+                settingsDs = _appDatabaseService.GetDataService();
+            }
+            else if (Application.Current != null)
+            {
+                settingsDs = App.AppDatabaseService.GetDataService();
+            }
+        }
+        catch { }
+
+        var policy = ImportChannelQcValidator.LoadPolicy(settingsDs);
+        return new ImportQcPolicy(
+            OverrideMinChannelQcPercent.HasValue ? Math.Clamp(OverrideMinChannelQcPercent.Value, 0.0, 100.0) : policy.MinChannelQcPercent,
+            OverrideRequireAllChannelsMapped ?? policy.RequireAllChannelsMapped);
+    }
 
     public static List<MappingChannels> GetDefaultMappingChannels(ImportDataType dataType)
     {
@@ -1808,6 +1836,61 @@ public partial class ImportDataViewModel : ObservableObject
             bool isDepthLog = TypeOfDataInput == ImportDataType.DepthLogData;
             var depthMnemonic = GetDefaultMappingChannels(TypeOfDataInput).FirstOrDefault(t => t.ChannelName.Equals("Depth", StringComparison.OrdinalIgnoreCase))?.Mnemonic ?? "DEPTH";
             var depthMapping = ColumnMappings.FirstOrDefault(m => m.VuMaxColumnID.Equals(depthMnemonic, StringComparison.OrdinalIgnoreCase)) ?? ColumnMappings.FirstOrDefault();
+
+            if (OperationType == OperationType.UpdateData)
+            {
+                if (isDepthLog && SelectedExistingDepthLog == null)
+                {
+                    ShowMessageBox("Please select an existing DepthLog to update.", "Import Data", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                if (!isDepthLog && SelectedExistingTimeLog == null)
+                {
+                    ShowMessageBox("Please select an existing TimeLog to update.", "Import Data", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
+
+            // Validate required channel QC (> threshold%, default 98% from System Settings) before creating tables or importing rows
+            ImportProgressStatus = "Validating required channel QC...";
+            var qcPolicy = ResolveImportQcPolicy();
+            var qcDelimiter = ColumnDelimiter switch
+            {
+                DelimiterChar.Tab => "\t",
+                DelimiterChar.Other => !string.IsNullOrEmpty(OtherColumnDelimiter) ? OtherColumnDelimiter : ",",
+                _ => ","
+            };
+            var qcDtOptions = isDepthLog ? null : new TimeLogDateTimeOptions
+            {
+                IsDatetimeInSeperatorColumn = IsDatetimeInSeperatorColumn || (DateColNo.HasValue && TimeColNo.HasValue),
+                DatetimeSeparator = DatetimeSeparator,
+                DateColNo = DateColNo,
+                TimeColNo = TimeColNo,
+                DateFormat = DateFormat
+            };
+            bool skipUnmappedDt = !isDepthLog && OperationType == OperationType.UpdateData && UpdateMethod == UpdateMethodType.DepthComparision;
+            var qcResult = await ImportChannelQcValidator.ValidateAsync(
+                FileName,
+                TypeOfDataInput,
+                GetDefaultMappingChannels(TypeOfDataInput),
+                ColumnMappings.ToList(),
+                ColumnHeadingRow ?? 1,
+                ImportFromRow ?? 2,
+                qcDelimiter,
+                SelectedWorksheet,
+                qcDtOptions,
+                qcPolicy.MinChannelQcPercent,
+                qcPolicy.RequireAllChannelsMapped,
+                skipUnmappedDateTime: skipUnmappedDt);
+
+            LastChannelQcValidationResult = qcResult;
+            if (!qcResult.IsValid)
+            {
+                ShowMessageBox(qcResult.BuildFailureMessage(), "Channel QC Validation Failed", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            ImportProgressStatus = "Preparing table and import stream...";
 
             if (isDepthLog && OperationType == OperationType.UpdateData)
             {

@@ -103,7 +103,15 @@ public class AppDatabaseService : IAppDatabaseService
 
             // Ensure SystemSettings (VMX_SETTINGS) table exists in Application Database
             DrillIntel.Data.Objects.DataObjects.Models.Common.SystemSettings.EnsureTableExists(ds);
-            DrillIntel.Data.Objects.DataObjects.Models.Common.SystemSettings.EnsureDefaultSettings(ds);
+            DrillIntel.Data.Objects.DataObjects.Models.Common.SystemSettings.EnsureDefaultSettings(ds);
+
+            // Seed Data Import QC threshold defaults if not yet present in an existing VMX_SETTINGS table
+            ds.ExecuteNonQuery(@"
+                INSERT OR IGNORE INTO VMX_SETTINGS (SETTING_ID, SETTING_NAME, SETTING_VALUE, SETTING_TYPE)
+                VALUES ('ImportMinChannelQcPercent', 'ImportMinChannelQcPercent', '98', 'G');");
+            ds.ExecuteNonQuery(@"
+                INSERT OR IGNORE INTO VMX_SETTINGS (SETTING_ID, SETTING_NAME, SETTING_VALUE, SETTING_TYPE)
+                VALUES ('ImportRequireAllChannelsMapped', 'ImportRequireAllChannelsMapped', 'False', 'G');");
         }
     }
 
