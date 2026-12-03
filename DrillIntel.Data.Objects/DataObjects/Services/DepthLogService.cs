@@ -295,6 +295,16 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
                 }
                 // =========================================================================================
 
+                // If no other DepthLog exists yet, automatically designate this imported log as Primary.
+                if (!objDepthLog.PrimaryLog && !HasAnyOtherDepthLog(objDataService, objDepthLog.ObjectID, objDepthLog.WellID))
+                {
+                    objDepthLog.PrimaryLog = true;
+                }
+                if (objDepthLog.PrimaryLog)
+                {
+                    ClearOtherPrimaryDepthLogs(objDataService, objDepthLog.ObjectID, objDepthLog.WellID);
+                }
+
                 // (2) Update Meta Data ====================================================================
                 string strSQL = "INSERT OR REPLACE INTO VMX_DEPTH_LOG (WELL_ID,WELLBORE_ID,LOG_ID,LOG_NAME,RUN_NO,SERVICE_COMPANY,COMMENTS,DATA_TABLE_NAME,DESCRIPTION,WMLS_URL,WMLP_URL,CREATED_BY,CREATED_DATE,MODIFIED_BY,MODIFIED_DATE,EDR_PROVIDER,PI_WELL_ID,PI_WELLBORE_ID,PI_LOG_ID,LINK_TO_PARENT,LINK_WELL_ID,LINK_WELLBORE_ID,LINK_LOG_ID,DUPLICATE_ACTION,PRIMARY_LOG) VALUES(";
                 strSQL += "'" + objDepthLog.WellID + "',";
@@ -796,6 +806,11 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
                     + "MODIFIED_DATE='" + modDate + "' "
                     + "WHERE LOG_ID='" + log.ObjectID.Replace("'", "''") + "';";
 
+                if (log.PrimaryLog)
+                {
+                    ClearOtherPrimaryDepthLogs(objDataService, log.ObjectID, log.WellID);
+                }
+
                 objDataService.ExecuteNonQuery(sql);
 
                 // 2. Update summary table if exists
@@ -902,6 +917,67 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
         public static bool SaveDepthLog(IDataServiceDIntel objDataService, DepthLog log, ref string lastError)
         {
             return SaveDepthLog(objDataService, log, log.LogCurves.Values, ref lastError);
+        }
+
+        private static bool HasMultipleWells(IDataServiceDIntel objDataService)
+        {
+            try
+            {
+                if (!objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_WELL';"))
+                    return false;
+                var val = objDataService.GetValue("SELECT COUNT(DISTINCT WELL_ID) FROM VMX_WELL;");
+                return val != null && Convert.ToInt32(val) > 1;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool HasAnyOtherDepthLog(IDataServiceDIntel objDataService, string logId, string? wellId)
+        {
+            try
+            {
+                if (!objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_DEPTH_LOG';"))
+                    return false;
+
+                string safeLogId = (logId ?? "").Replace("'", "''");
+                string sql = $"SELECT COUNT(*) FROM VMX_DEPTH_LOG WHERE LOG_ID <> '{safeLogId}'";
+                if (!string.IsNullOrWhiteSpace(wellId) && HasMultipleWells(objDataService))
+                {
+                    string safeWellId = wellId.Replace("'", "''");
+                    sql += $" AND (WELL_ID = '{safeWellId}' OR WELL_ID IS NULL OR WELL_ID = '')";
+                }
+                sql += ";";
+
+                var val = objDataService.GetValue(sql);
+                return val != null && Convert.ToInt32(val) > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void ClearOtherPrimaryDepthLogs(IDataServiceDIntel objDataService, string logId, string? wellId)
+        {
+            try
+            {
+                if (!objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_DEPTH_LOG';"))
+                    return;
+
+                string safeLogId = (logId ?? "").Replace("'", "''");
+                string sql = $"UPDATE VMX_DEPTH_LOG SET PRIMARY_LOG = 0 WHERE LOG_ID <> '{safeLogId}'";
+                if (!string.IsNullOrWhiteSpace(wellId) && HasMultipleWells(objDataService))
+                {
+                    string safeWellId = wellId.Replace("'", "''");
+                    sql += $" AND (WELL_ID = '{safeWellId}' OR WELL_ID IS NULL OR WELL_ID = '')";
+                }
+                sql += ";";
+
+                objDataService.ExecuteNonQuery(sql);
+            }
+            catch { }
         }
 
         /// <summary>

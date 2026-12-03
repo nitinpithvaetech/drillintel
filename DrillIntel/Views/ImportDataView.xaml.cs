@@ -67,5 +67,22 @@ namespace DrillIntel.Views
                 binding?.UpdateSource();
             }
         }
+
+        private void ChannelMappingDataGrid_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Delete && Keyboard.FocusedElement is not TextBox)
+            {
+                e.Handled = true;
+            }
+        }
+
+        private void HelpButton_Click(object sender, RoutedEventArgs e)
+        {
+            var helpWindow = new ImportDataHelpWindow
+            {
+                Owner = Window.GetWindow(this) ?? Application.Current?.MainWindow
+            };
+            helpWindow.ShowDialog();
+        }
     }
 }

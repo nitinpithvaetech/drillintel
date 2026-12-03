@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.Input;
 using DrillIntel.Data;
 using DrillIntel.Models;
 using DrillIntel.Projects;
+using DrillIntel.Services;
 using DrillIntel.Data.Objects.DataObjects.Models;
 
 namespace DrillIntel.ViewModels;
@@ -882,8 +883,32 @@ public partial class DashboardViewModel : ObservableObject
         }
     }
 
+    public Func<PrimaryLogMissingStatus, bool, PrimaryLogPromptAction>? PrimaryLogPromptHandler { get; set; }
+
+    private async Task<bool> EnsurePrimaryLogsBeforeActionAsync()
+    {
+        if (_session == null || !_session.IsProjectOpen) return false;
+
+        return await PrimaryLogCheckService.PromptIfMissingAsync(
+            _session,
+            isProjectOpenTrigger: false,
+            promptHandler: PrimaryLogPromptHandler,
+            openTimeLogEditor: async log =>
+            {
+                bool saved = await PrimaryLogCheckService.ShowDefaultTimeLogEditorAsync(_session, log);
+                if (saved) await RefreshAsync();
+                return saved;
+            },
+            openDepthLogEditor: async log =>
+            {
+                bool saved = await PrimaryLogCheckService.ShowDefaultDepthLogEditorAsync(_session, log);
+                if (saved) await RefreshAsync();
+                return saved;
+            });
+    }
+
     [RelayCommand]
-    public void RecalculateRigState(WellTreeNode? node)
+    public async Task RecalculateRigState(WellTreeNode? node)
     {
         var targetNode = node ?? SelectedNode;
         if (targetNode == null) return;
@@ -901,6 +926,8 @@ public partial class DashboardViewModel : ObservableObject
             return;
         }
 
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
+
         var vm = new RecalculateRigStateViewModel(_session, timeLog);
         var window = new DrillIntel.Views.RecalculateRigStateWindow
         {
@@ -911,10 +938,11 @@ public partial class DashboardViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void ProcessTagCreation(WellTreeNode? node)
+    public async Task ProcessTagCreation(WellTreeNode? node)
     {
         var targetNode = node ?? SelectedNode;
         if (_session == null || !_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         TimeLog? timeLog = null;
         Well? well = SelectedWell;
@@ -941,10 +969,11 @@ public partial class DashboardViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public void ViewTagGraph(WellTreeNode? node)
+    public async Task ViewTagGraph(WellTreeNode? node)
     {
         var targetNode = node ?? SelectedNode;
         if (_session == null || !_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         string? wellId = null;
         if (targetNode?.Tag is TimeLog tl) wellId = tl.WellID;
@@ -978,6 +1007,7 @@ public partial class DashboardViewModel : ObservableObject
     {
         var targetNode = node ?? SelectedNode;
         if (targetNode == null || !CanSyncDataToParentTimelog(targetNode)) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         TimeLog? timeLog = targetNode.Tag as TimeLog;
         if (timeLog == null && _repository != null)

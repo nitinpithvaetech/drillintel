@@ -49,7 +49,11 @@
                 <materialDesign:PackIcon Kind="DatabaseImport" Foreground="{DynamicResource PrimaryHueMidForegroundBrush}" Width="32" Height="32" VerticalAlignment="Center" />
                 <TextBlock Grid.Column="1" Text="{Binding WizardTitle}" Foreground="{DynamicResource PrimaryHueMidForegroundBrush}" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center" Margin="16,0,0,0" />
                 <!-- Help Icon -->
-                <Button Grid.Column="2" Style="{StaticResource MaterialDesignToolButton}" ToolTip="Workflow: 1. Select a File, 2. Map Columns to VuMax channels, 3. Execute Import. Hover over fields for specific guidance.">
+                <Button x:Name="HelpButton"
+                        Grid.Column="2"
+                        Style="{StaticResource MaterialDesignToolButton}"
+                        Click="HelpButton_Click"
+                        ToolTip="Open Data Importer Help Guide">
                     <materialDesign:PackIcon Kind="HelpCircleOutline" Foreground="{DynamicResource PrimaryHueMidForegroundBrush}" Width="28" Height="28" />
                 </Button>
             </Grid>
@@ -173,10 +177,13 @@
                             </Grid.ColumnDefinitions>
 
                             <!-- Left: Channel & Source DataGrid -->
-                            <DataGrid Grid.Column="0"
+                            <DataGrid x:Name="ChannelMappingDataGrid"
+                                      Grid.Column="0"
                                       ItemsSource="{Binding ColumnMappings}"
                                       AutoGenerateColumns="False"
                                       CanUserAddRows="False"
+                                      CanUserDeleteRows="False"
+                                      PreviewKeyDown="ChannelMappingDataGrid_PreviewKeyDown"
                                       Height="250"
                                       Margin="0,0,16,0"
                                       materialDesign:DataGridAssist.CellPadding="8 4">

@@ -1,0 +1,107 @@
+<Window x:Class="DrillIntel.Views.ImportDataHelpWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+        Title="Data Importer Help"
+        Width="720" Height="640" MinWidth="560" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        Background="#F8FAFC"
+        TextElement.Foreground="{DynamicResource MaterialDesignBody}"
+        FontFamily="{DynamicResource MaterialDesignFont}">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="{DynamicResource PrimaryHueMidBrush}" Padding="20,16">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <materialDesign:PackIcon Kind="HelpCircleOutline"
+                                         Foreground="{DynamicResource PrimaryHueMidForegroundBrush}"
+                                         Width="28" Height="28" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <StackPanel>
+                    <TextBlock Text="Data Importer Guide"
+                               Foreground="{DynamicResource PrimaryHueMidForegroundBrush}"
+                               FontSize="20" FontWeight="SemiBold" />
+                    <TextBlock Text="Step-by-step instructions for importing TimeLog and DepthLog data"
+                               Foreground="{DynamicResource PrimaryHueMidForegroundBrush}"
+                               FontSize="12.5" Opacity="0.9" Margin="0,2,0,0" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Scrollable Help Sections -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="20">
+            <StackPanel>
+                <!-- Overview -->
+                <Border Background="White" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="Supported Formats &amp; Workflow" FontSize="15" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,8" />
+                        <TextBlock TextWrapping="Wrap" Foreground="#475569" LineHeight="20">
+                            Import drilling logs from CSV (.csv), Excel (.xlsx, .xls), LAS (.las), or WITSML (.xml) files in 3 steps:
+                        </TextBlock>
+                        <TextBlock Text="1. Select a file and choose Create New Log or Update Existing Log." Margin="8,6,0,2" Foreground="#334155" TextWrapping="Wrap" />
+                        <TextBlock Text="2. Configure row/DateTime settings and map file columns to VuMax channels." Margin="8,2,0,2" Foreground="#334155" TextWrapping="Wrap" />
+                        <TextBlock Text="3. Review the target well/log name and start the import." Margin="8,2,0,0" Foreground="#334155" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Step 1 -->
+                <Border Background="White" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="Step 1: File Selection &amp; Operation Mode" FontSize="15" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,8" />
+                        <TextBlock Text="• Create New Log: Creates a new TimeLog or DepthLog in the project well. If no TimeLog or DepthLog exists yet, the first imported log is automatically marked as Primary Log."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• Update Existing Log: Appends or updates rows in an existing log (matched by DateTime for TimeLogs or Depth for DepthLogs)."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• File Selection: Drag and drop a file onto the upload box or click anywhere inside it to browse."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Step 2 -->
+                <Border Background="White" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="Step 2: Channel Mapping &amp; Import Settings" FontSize="15" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,8" />
+                        <TextBlock Text="• VuMax Channel → Source Column Grid: Pick the matching source column from your file for each VuMax channel. Any unmapped file columns are created as dynamic custom fields automatically."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• Mandatory Index Channels: TimeLogs require a valid Date/Time mapping (DATETIME, or separate DATE and TIME columns). DepthLogs require a DEPTH channel."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• Import from Row / Heading Row: Enter 1-based row numbers for where headers and data start, then click Apply (or press Enter) to refresh the preview and auto-mapping."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• DateTime Settings (TimeLog only): Enable 'Date Time in separate columns' when Date and Time appear in different columns. Column numbers (Date Col No / Time Col No) are 0-based (first column is 0). Choose the matching Date Format."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• Mapping Files &amp; Excel Sheets: Use 'Load Mapping File' (.vmf, .json, .csv) to reuse saved mappings, 'Create Mapping File' (TimeLog) to save current column numbers to a .vmf file, and the Sheet selector for multi-sheet Excel files."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Step 3 -->
+                <Border Background="White" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="Step 3: Finalize Import" FontSize="15" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,8" />
+                        <TextBlock Text="• Confirm the Target Well and enter a Log Name (for new logs), then click the import button to stream data and compute the QC score."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" Margin="0,0,0,6" />
+                        <TextBlock Text="• You can change which log is marked as Primary Log later by right-clicking any log in the Dashboard well tree and selecting Edit."
+                                   TextWrapping="Wrap" Foreground="#475569" LineHeight="20" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer -->
+        <Border Grid.Row="2" Background="White" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Padding="20,12">
+            <Button Content="Close"
+                    IsDefault="True"
+                    IsCancel="True"
+                    Click="Close_Click"
+                    HorizontalAlignment="Right"
+                    MinWidth="100"
+                    Style="{StaticResource MaterialDesignRaisedButton}" />
+        </Border>
+    </Grid>
+</Window>
+

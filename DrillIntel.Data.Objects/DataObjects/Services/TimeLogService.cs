@@ -284,6 +284,16 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
 
                 int lnDuplicateAction = Convert.ToInt16(objTimeLog.DuplicateAction);
 
+                // If no other TimeLog exists yet, automatically designate this imported log as Primary.
+                if (!objTimeLog.PrimaryLog && !HasAnyOtherTimeLog(objDataService, objTimeLog.ObjectID, objTimeLog.WellID))
+                {
+                    objTimeLog.PrimaryLog = true;
+                }
+                if (objTimeLog.PrimaryLog)
+                {
+                    ClearOtherPrimaryTimeLogs(objDataService, objTimeLog.ObjectID, objTimeLog.WellID);
+                }
+
                 // (2) Update Meta Data ====================================================================
                 // prath 23-07-2019
                 // --- [OLD LOGIC (INSERT INTO fails on duplicate/update)] ---
@@ -970,6 +980,11 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
 
                 sql += " WHERE LOG_ID='" + log.ObjectID.Replace("'", "''") + "';";
 
+                if (log.PrimaryLog)
+                {
+                    ClearOtherPrimaryTimeLogs(objDataService, log.ObjectID, log.WellID);
+                }
+
                 objDataService.ExecuteNonQuery(sql);
 
                 // 2. Update summary table if exists
@@ -1078,6 +1093,67 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
         public static bool SaveTimeLog(IDataServiceDIntel objDataService, TimeLog log, ref string lastError)
         {
             return SaveTimeLog(objDataService, log, log.logCurves.Values, ref lastError);
+        }
+
+        private static bool HasMultipleWells(IDataServiceDIntel objDataService)
+        {
+            try
+            {
+                if (!objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_WELL';"))
+                    return false;
+                var val = objDataService.GetValue("SELECT COUNT(DISTINCT WELL_ID) FROM VMX_WELL;");
+                return val != null && Convert.ToInt32(val) > 1;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool HasAnyOtherTimeLog(IDataServiceDIntel objDataService, string logId, string? wellId)
+        {
+            try
+            {
+                if (!objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_TIME_LOG';"))
+                    return false;
+
+                string safeLogId = (logId ?? "").Replace("'", "''");
+                string sql = $"SELECT COUNT(*) FROM VMX_TIME_LOG WHERE LOG_ID <> '{safeLogId}'";
+                if (!string.IsNullOrWhiteSpace(wellId) && HasMultipleWells(objDataService))
+                {
+                    string safeWellId = wellId.Replace("'", "''");
+                    sql += $" AND (WELL_ID = '{safeWellId}' OR WELL_ID IS NULL OR WELL_ID = '')";
+                }
+                sql += ";";
+
+                var val = objDataService.GetValue(sql);
+                return val != null && Convert.ToInt32(val) > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void ClearOtherPrimaryTimeLogs(IDataServiceDIntel objDataService, string logId, string? wellId)
+        {
+            try
+            {
+                if (!objDataService.IsRecordExist("SELECT name FROM sqlite_master WHERE type='table' AND name='VMX_TIME_LOG';"))
+                    return;
+
+                string safeLogId = (logId ?? "").Replace("'", "''");
+                string sql = $"UPDATE VMX_TIME_LOG SET PRIMARY_LOG = 0 WHERE LOG_ID <> '{safeLogId}'";
+                if (!string.IsNullOrWhiteSpace(wellId) && HasMultipleWells(objDataService))
+                {
+                    string safeWellId = wellId.Replace("'", "''");
+                    sql += $" AND (WELL_ID = '{safeWellId}' OR WELL_ID IS NULL OR WELL_ID = '')";
+                }
+                sql += ";";
+
+                objDataService.ExecuteNonQuery(sql);
+            }
+            catch { }
         }
 
         // --- [NEW LOGIC (updateData: ported from legacy VB to C# and SQLite for updating timelog data tables)] ---

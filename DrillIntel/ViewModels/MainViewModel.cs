@@ -142,6 +142,39 @@ public partial class MainViewModel : ObservableObject
     public object? ActiveDocument { get; set; }
     public Action<string, string>? UserAlertHandler { get; set; }
     public Func<RecalculateBroomstickPointsViewModel, bool?>? OpenRecalculateBroomstickPointsDialogHandler { get; set; }
+    public Func<PrimaryLogMissingStatus, bool, PrimaryLogPromptAction>? PrimaryLogPromptHandler { get; set; }
+    public Func<TimeLog, Task<bool>>? OpenTimeLogEditorForPrimaryPromptHandler { get; set; }
+    public Func<DepthLog, Task<bool>>? OpenDepthLogEditorForPrimaryPromptHandler { get; set; }
+
+    private async Task<bool> EnsurePrimaryLogsBeforeActionAsync(bool isProjectOpenTrigger = false)
+    {
+        if (!_session.IsProjectOpen) return false;
+
+        bool proceed = await PrimaryLogCheckService.PromptIfMissingAsync(
+            _session,
+            isProjectOpenTrigger,
+            PrimaryLogPromptHandler,
+            openTimeLogEditor: OpenTimeLogEditorForPrimaryPromptHandler ?? (log => OpenTimeLogEditorInternalAsync(log)),
+            openDepthLogEditor: OpenDepthLogEditorForPrimaryPromptHandler ?? (log => OpenDepthLogEditorInternalAsync(log)));
+
+        return proceed;
+    }
+
+    private async Task<bool> OpenTimeLogEditorInternalAsync(TimeLog log)
+    {
+        bool saved = await PrimaryLogCheckService.ShowDefaultTimeLogEditorAsync(_session, log);
+        if (saved && CurrentViewModel is DashboardViewModel dash)
+            await dash.RefreshAsync();
+        return saved;
+    }
+
+    private async Task<bool> OpenDepthLogEditorInternalAsync(DepthLog log)
+    {
+        bool saved = await PrimaryLogCheckService.ShowDefaultDepthLogEditorAsync(_session, log);
+        if (saved && CurrentViewModel is DashboardViewModel dash)
+            await dash.RefreshAsync();
+        return saved;
+    }
 
     [RelayCommand(CanExecute = nameof(IsProjectOpen))]
     private async Task RecalculateBroomstickPoints()
@@ -188,6 +221,7 @@ public partial class MainViewModel : ObservableObject
     public async Task<bool?> OpenRecalculateBroomstickPointsDialogAsync()
     {
         if (!_session.IsProjectOpen) return false;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return false;
 
         Well? well = null;
         TimeLog? timeLog = null;
@@ -616,6 +650,16 @@ public partial class MainViewModel : ObservableObject
         if (_session.IsProjectOpen)
         {
             CurrentViewModel = new DashboardViewModel(_session);
+            if (Application.Current?.Dispatcher != null)
+            {
+                Application.Current.Dispatcher.InvokeAsync(
+                    async () => await EnsurePrimaryLogsBeforeActionAsync(isProjectOpenTrigger: true),
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            else if (PrimaryLogPromptHandler != null)
+            {
+                _ = EnsurePrimaryLogsBeforeActionAsync(isProjectOpenTrigger: true);
+            }
         }
         else
         {
@@ -1015,6 +1059,7 @@ public partial class MainViewModel : ObservableObject
     private async Task IdentifyRigStates()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
         var repo = new DrillIntel.Data.WellDataRepository(_session);
         var timeLogs = await repo.GetTimeLogsAsync();
         var tl = timeLogs.FirstOrDefault();
@@ -1051,6 +1096,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ProcessTagCreation()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         Well? well = null;
         TimeLog? timeLog = null;
@@ -1128,6 +1174,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ProcessDrillingStands()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         Well? well = null;
         TimeLog? timeLog = null;
@@ -1212,6 +1259,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ProcessTripConnection()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         Well? well = null;
         TimeLog? timeLog = null;
@@ -1263,6 +1311,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ProcessDrillingConnections()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         Well? well = null;
         TimeLog? timeLog = null;
@@ -1342,6 +1391,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ViewTagGraph()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         string? wellId = null;
         if (CurrentViewModel is DashboardViewModel dashVm)
@@ -1393,6 +1443,7 @@ public partial class MainViewModel : ObservableObject
     private async Task OpenDrillingStandChart()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
         if (_activeDrillingStandChartWindow is { IsLoaded: true })
         {
             _activeDrillingStandChartWindow.Activate();
@@ -1413,6 +1464,7 @@ public partial class MainViewModel : ObservableObject
     private async Task OpenTripInSummary()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
         if (_activeTripConnectionChartWindow is { IsLoaded: true })
         {
             _activeTripConnectionChartWindow.Activate();
@@ -1433,6 +1485,7 @@ public partial class MainViewModel : ObservableObject
     private async Task OpenDQIExplorer()
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
         if (_activeDQIExplorerWindow is { IsLoaded: true })
         {
             _activeDQIExplorerWindow.Activate();
@@ -1477,6 +1530,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ShowRigStateWorkspaceAsync(bool triggerNew)
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         if (_activeWorkspaceWindow != null && _activeWorkspaceWindow.IsLoaded)
         {
@@ -1534,6 +1588,7 @@ public partial class MainViewModel : ObservableObject
     private async Task ShowBroomstickWorkspaceAsync(bool triggerNew, string? targetTemplateId = null)
     {
         if (!_session.IsProjectOpen) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         if (_activeBroomstickWorkspaceWindow != null && _activeBroomstickWorkspaceWindow.IsLoaded)
         {
@@ -1595,6 +1650,7 @@ public partial class MainViewModel : ObservableObject
     private async Task SyncDataToParentTimelog()
     {
         if (!CanSyncDataToParentTimelog) return;
+        if (!await EnsurePrimaryLogsBeforeActionAsync()) return;
 
         TimeLog? timeLog = null;
         if (CurrentViewModel is DashboardViewModel db)

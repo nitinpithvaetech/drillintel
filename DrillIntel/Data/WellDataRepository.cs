@@ -3026,6 +3026,24 @@ public class WellDataRepository : IWellDataRepository
             + (hasStartingHoleDepth ? ", starting_hole_depth = @StartingHoleDepth" : "")
             + " WHERE LOG_ID = @LogId;";
 
+        if (metadata.PrimaryLog)
+        {
+            var wellCount = await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(DISTINCT WELL_ID) FROM VMX_WELL;");
+            if (wellCount > 1 && !string.IsNullOrWhiteSpace(metadata.WellId))
+            {
+                await connection.ExecuteAsync(
+                    "UPDATE VMX_TIME_LOG SET PRIMARY_LOG = 0 WHERE LOG_ID <> @LogId AND (WELL_ID = @WellId OR WELL_ID IS NULL OR WELL_ID = '');",
+                    new { LogId = metadata.LogId, WellId = metadata.WellId });
+            }
+            else
+            {
+                await connection.ExecuteAsync(
+                    "UPDATE VMX_TIME_LOG SET PRIMARY_LOG = 0 WHERE LOG_ID <> @LogId;",
+                    new { LogId = metadata.LogId });
+            }
+        }
+
         await connection.ExecuteAsync(updateSql, new
         {
             LogName = metadata.LogName,
