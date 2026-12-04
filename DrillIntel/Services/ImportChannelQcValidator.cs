@@ -41,7 +41,7 @@ public sealed record ImportChannelQcValidationResult(
         if (!string.IsNullOrWhiteSpace(ErrorMessage)) return ErrorMessage;
 
         var sb = new StringBuilder();
-        string comparator = MinRequiredQcPercent >= 100.0 ? "100%" : $"more than {MinRequiredQcPercent:0.##}%";
+        string comparator = MinRequiredQcPercent >= 100.0 ? "100%" : $"at least {MinRequiredQcPercent:0.##}%";
         sb.AppendLine($"Import blocked: Required channel QC must be {comparator} (configurable in System Settings).");
         sb.AppendLine();
         sb.AppendLine($"Failing required channels (across {TotalRows:N0} data rows):");
@@ -106,8 +106,7 @@ public static class ImportChannelQcValidator
     public static bool MeetsThreshold(double qcPercent, double minRequiredQcPercent)
     {
         if (minRequiredQcPercent <= 0.0) return true;
-        if (minRequiredQcPercent >= 100.0) return qcPercent >= 100.0;
-        return qcPercent > minRequiredQcPercent;
+        return qcPercent >= minRequiredQcPercent;
     }
 
     public static Task<ImportChannelQcValidationResult> ValidateAsync(
@@ -239,17 +238,18 @@ public static class ImportChannelQcValidator
                 string? dtSource = ResolveDateTimeSourceHeader(columnMappings, sourceHeaders, additionalResolvedMappings);
                 if (!string.IsNullOrWhiteSpace(dtSource))
                 {
-                    effectiveDtOptions.SingleDateTimeColIdx = ResolveHeaderIndex(sourceHeaders, dtSource);
+                    effectiveDtOptions.SingleDateTimeColIdx = ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, dtSource);
                 }
             }
         }
 
-        // Build per-channel inspection targets
-        var targets = new List<(MappingChannels Channel, bool IsDateTime, bool IsMapped, string? SourceCol, int SourceIdx, bool RejectNegative)>();
+        // Build per-channel inspection targets using shared ChannelValidationPolicy
+        var nullTokens = ChannelValidationPolicy.BuildNullTokens(metadata?.NullValue);
+        var targets = new List<(MappingChannels Channel, bool IsDateTime, bool IsMapped, string? SourceCol, int SourceIdx)>();
 
         foreach (var req in requiredChannels)
         {
-            bool isDt = isTimeLog && req.Mnemonic.Equals("DATETIME", StringComparison.OrdinalIgnoreCase);
+            bool isDt = isTimeLog && ChannelValidationPolicy.ResolveChannelKey(req.Mnemonic).Equals("DATETIME", StringComparison.OrdinalIgnoreCase);
             if (isDt)
             {
                 bool dtMapped = effectiveDtOptions != null &&
@@ -272,22 +272,23 @@ public static class ImportChannelQcValidator
                             : ResolveDateTimeSourceHeader(columnMappings, sourceHeaders, additionalResolvedMappings));
                 }
 
-                targets.Add((req, true, dtMapped, dtSourceLabel, effectiveDtOptions?.SingleDateTimeColIdx ?? -1, false));
+                targets.Add((req, true, dtMapped, dtSourceLabel, effectiveDtOptions?.SingleDateTimeColIdx ?? -1));
                 continue;
             }
 
             string? mappedSource = ResolveNumericSourceHeader(req.Mnemonic, columnMappings, additionalResolvedMappings);
-            int srcIdx = !string.IsNullOrWhiteSpace(mappedSource) ? ResolveHeaderIndex(sourceHeaders, mappedSource) : -1;
-            bool isMapped = srcIdx >= 0;
+            int srcIdx = !string.IsNullOrWhiteSpace(mappedSource)
+                ? ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, mappedSource)
+                : -1;
+            bool isMapped = srcIdx >= 0 && srcIdx < sourceHeaders.Count;
 
-            bool isAlwaysMandatory = !isTimeLog && req.Mnemonic.Equals("DEPTH", StringComparison.OrdinalIgnoreCase);
+            bool isAlwaysMandatory = ChannelValidationPolicy.IsMandatory(req.Mnemonic, isTimeLog);
             if (!isMapped && !requireAllChannelsMapped && !isAlwaysMandatory)
             {
                 continue;
             }
 
-            bool rejectNegative = IsNonNegativeChannel(req.Mnemonic);
-            targets.Add((req, false, isMapped, mappedSource, srcIdx, rejectNegative));
+            targets.Add((req, false, isMapped, mappedSource, srcIdx));
         }
 
         var validCounts = new int[targets.Count];
@@ -307,6 +308,7 @@ public static class ImportChannelQcValidator
                 if (target.IsDateTime)
                 {
                     if (effectiveDtOptions != null &&
+                        !ChannelValidationPolicy.IsDateTimeSentinel(tokens, effectiveDtOptions, nullTokens) &&
                         TimeLogDateTimeParser.TryParse(tokens, effectiveDtOptions, out _, out _))
                     {
                         validCounts[i]++;
@@ -318,16 +320,10 @@ public static class ImportChannelQcValidator
                     ? tokens[target.SourceIdx]
                     : null;
 
-                if (WellDataRepository.IsNullOrSentinelValue(rawVal, metadata?.NullValue))
-                    continue;
-
-                if (double.TryParse(rawVal, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblVal) &&
-                    !double.IsNaN(dblVal) &&
-                    !double.IsInfinity(dblVal))
+                var numRes = ChannelValidationPolicy.TryValidateNumeric(rawVal, target.Channel.Mnemonic, nullTokens);
+                if (numRes.IsValid ||
+                    (numRes.IsSentinel && ChannelValidationPolicy.AllowsNullOrSentinel(target.Channel.Mnemonic)))
                 {
-                    if (target.RejectNegative && dblVal < 0)
-                        continue;
-
                     validCounts[i]++;
                 }
             }
@@ -434,39 +430,18 @@ public static class ImportChannelQcValidator
         if (mapped != null)
             return mapped.SourceColumnName;
 
-        if (additionalResolvedMappings != null &&
-            additionalResolvedMappings.TryGetValue(mnemonic, out var extraSource) &&
-            !string.IsNullOrWhiteSpace(extraSource))
+        if (additionalResolvedMappings != null)
         {
-            return extraSource;
+            foreach (var kvp in additionalResolvedMappings)
+            {
+                if (ChannelValidationPolicy.HeaderMatchesChannel(kvp.Key, mnemonic) &&
+                    !string.IsNullOrWhiteSpace(kvp.Value))
+                {
+                    return kvp.Value;
+                }
+            }
         }
 
         return null;
     }
-
-    private static int ResolveHeaderIndex(IReadOnlyList<string> headers, string sourceColumnName)
-    {
-        for (int i = 0; i < headers.Count; i++)
-        {
-            if (headers[i].Equals(sourceColumnName, StringComparison.OrdinalIgnoreCase))
-                return i;
-        }
-
-        if (sourceColumnName.StartsWith("#", StringComparison.Ordinal) &&
-            int.TryParse(sourceColumnName.Substring(1), out int idx) &&
-            idx >= 0 && idx < headers.Count)
-        {
-            return idx;
-        }
-
-        return -1;
-    }
-
-    private static bool IsNonNegativeChannel(string mnemonic) =>
-        mnemonic.Equals("DEPTH", StringComparison.OrdinalIgnoreCase) ||
-        mnemonic.Equals("HKLD", StringComparison.OrdinalIgnoreCase) ||
-        mnemonic.Equals("RPM", StringComparison.OrdinalIgnoreCase) ||
-        mnemonic.Equals("SPPA", StringComparison.OrdinalIgnoreCase) ||
-        mnemonic.Equals("STOR", StringComparison.OrdinalIgnoreCase) ||
-        mnemonic.Equals("HDTH", StringComparison.OrdinalIgnoreCase);
 }

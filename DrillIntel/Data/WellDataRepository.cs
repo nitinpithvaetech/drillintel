@@ -185,15 +185,7 @@ public class WellDataRepository : IWellDataRepository
         }
 
         string wellName = !string.IsNullOrWhiteSpace(log.nameWell) ? log.nameWell : log.__WellName;
-        double qcScore = 0;
-        if (!string.IsNullOrWhiteSpace(log.description) && log.description.Contains("QC:"))
-        {
-            var match = System.Text.RegularExpressions.Regex.Match(log.description, @"QC:\s*([0-9.]+)\s*%");
-            if (match.Success && double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double parsedQc))
-            {
-                qcScore = parsedQc;
-            }
-        }
+        double? qcScore = log.QcScore ?? ChannelValidationPolicy.TryParseQcFromDescription(log.description);
 
         var insertSql = @"
             INSERT INTO VMX_TIME_LOG_SUMMARY (LogId, LogName, WellName, DataTableName, ImportStatus, QcScore, ImportDate)
@@ -330,15 +322,7 @@ public class WellDataRepository : IWellDataRepository
         }
 
         string wellName = !string.IsNullOrWhiteSpace(log.nameWell) ? log.nameWell : log.__WellName;
-        double qcScore = 0;
-        if (!string.IsNullOrWhiteSpace(log.description) && log.description.Contains("QC:"))
-        {
-            var match = System.Text.RegularExpressions.Regex.Match(log.description, @"QC:\s*([0-9.]+)\s*%");
-            if (match.Success && double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double parsedQc))
-            {
-                qcScore = parsedQc;
-            }
-        }
+        double? qcScore = log.QcScore ?? ChannelValidationPolicy.TryParseQcFromDescription(log.description);
 
         var insertSql = @"
             INSERT INTO VMX_DEPTH_LOG_SUMMARY (LogId, LogName, WellName, DataTableName, ImportStatus, QcScore, ImportDate)
@@ -498,7 +482,7 @@ public class WellDataRepository : IWellDataRepository
                 }
 
                 var summaries = hasSummary > 0
-                    ? (await connection.QueryAsync<dynamic>("SELECT * FROM VMX_TIME_LOG_SUMMARY;")).ToList()
+                    ? (await connection.QueryAsync<dynamic>("SELECT * FROM VMX_TIME_LOG_SUMMARY ORDER BY Id DESC;")).ToList()
                     : new List<dynamic>();
 
                 foreach (var tl in list)
@@ -511,17 +495,7 @@ public class WellDataRepository : IWellDataRepository
 
                     if (summaries.Count > 0)
                     {
-                        var match = summaries.FirstOrDefault(s =>
-                        {
-                            var sDict = s as IDictionary<string, object>;
-                            if (sDict == null) return false;
-                            string? sId = sDict.TryGetValue("LogId", out var idO) ? Convert.ToString(idO) : null;
-                            string? sTbl = sDict.TryGetValue("DataTableName", out var tblO) ? Convert.ToString(tblO) : null;
-                            string? sName = sDict.TryGetValue("LogName", out var nameO) ? Convert.ToString(nameO) : null;
-                            return (!string.IsNullOrWhiteSpace(sId) && sId == tl.ObjectID) ||
-                                   (!string.IsNullOrWhiteSpace(sTbl) && sTbl == tl.__dataTableName) ||
-                                   (!string.IsNullOrWhiteSpace(sName) && sName == tl.nameLog);
-                        });
+                        var match = FindMatchingSummaryRow(summaries, tl.ObjectID, tl.__dataTableName, tl.nameLog);
 
                         if (match is IDictionary<string, object> rowDict)
                         {
@@ -532,16 +506,20 @@ public class WellDataRepository : IWellDataRepository
                                 tl.__WellName = wName;
                             }
 
-                            if (string.IsNullOrWhiteSpace(tl.description))
+                            if (rowDict.TryGetValue("QcScore", out var qcObj) && qcObj != null && qcObj != DBNull.Value &&
+                                double.TryParse(Convert.ToString(qcObj, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double summaryQc) &&
+                                double.IsFinite(summaryQc))
                             {
-                                if (rowDict.TryGetValue("QcScore", out var qcObj) && qcObj != null && qcObj != DBNull.Value)
+                                tl.QcScore ??= summaryQc;
+
+                                if (string.IsNullOrWhiteSpace(tl.description))
                                 {
                                     DateTime dt = DateTime.Now;
                                     if (rowDict.TryGetValue("ImportDate", out var dateObj) && dateObj != null && dateObj != DBNull.Value)
                                     {
                                         DateTime.TryParse(Convert.ToString(dateObj), out dt);
                                     }
-                                    tl.description = $"QC: {Convert.ToDouble(qcObj):F1}% • {dt:dd-MM-yyyy hh:mm tt}";
+                                    tl.description = ChannelValidationPolicy.FormatQcDescription(summaryQc, dt);
                                 }
                             }
                         }
@@ -571,9 +549,13 @@ public class WellDataRepository : IWellDataRepository
                     if (dict.TryGetValue("ImportDate", out var dtVal) && dtVal != null && dtVal != DBNull.Value)
                         DateTime.TryParse(Convert.ToString(dtVal), out dt);
 
-                    double qc = 0;
-                    if (dict.TryGetValue("QcScore", out var qcVal) && qcVal != null && qcVal != DBNull.Value)
-                        double.TryParse(Convert.ToString(qcVal), NumberStyles.Any, CultureInfo.InvariantCulture, out qc);
+                    double? qc = null;
+                    if (dict.TryGetValue("QcScore", out var qcVal) && qcVal != null && qcVal != DBNull.Value &&
+                        double.TryParse(Convert.ToString(qcVal, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedSummaryQc) &&
+                        double.IsFinite(parsedSummaryQc))
+                    {
+                        qc = parsedSummaryQc;
+                    }
 
                     list.Add(new TimeLog
                     {
@@ -583,7 +565,8 @@ public class WellDataRepository : IWellDataRepository
                         __WellName = wellName,
                         __dataTableName = rTbl,
                         comments = status,
-                        description = $"QC: {qc:F1}% • {dt:dd-MM-yyyy hh:mm tt}",
+                        QcScore = qc,
+                        description = ChannelValidationPolicy.FormatQcDescription(qc, dt),
                         creationDate = dt.ToString("dd-MMM-yyyy HH:mm:ss")
                     });
                 }
@@ -707,7 +690,7 @@ public class WellDataRepository : IWellDataRepository
                 }
 
                 var summaries = hasDepthSummary > 0
-                    ? (await connection.QueryAsync<dynamic>("SELECT * FROM VMX_DEPTH_LOG_SUMMARY;")).ToList()
+                    ? (await connection.QueryAsync<dynamic>("SELECT * FROM VMX_DEPTH_LOG_SUMMARY ORDER BY Id DESC;")).ToList()
                     : new List<dynamic>();
 
                 foreach (var dl in list)
@@ -720,17 +703,7 @@ public class WellDataRepository : IWellDataRepository
 
                     if (summaries.Count > 0)
                     {
-                        var match = summaries.FirstOrDefault(s =>
-                        {
-                            var sDict = s as IDictionary<string, object>;
-                            if (sDict == null) return false;
-                            string? sId = sDict.TryGetValue("LogId", out var idO) ? Convert.ToString(idO) : null;
-                            string? sTbl = sDict.TryGetValue("DataTableName", out var tblO) ? Convert.ToString(tblO) : null;
-                            string? sName = sDict.TryGetValue("LogName", out var nameO) ? Convert.ToString(nameO) : null;
-                            return (!string.IsNullOrWhiteSpace(sId) && sId == dl.ObjectID) ||
-                                   (!string.IsNullOrWhiteSpace(sTbl) && sTbl == dl.__dataTableName) ||
-                                   (!string.IsNullOrWhiteSpace(sName) && sName == dl.nameLog);
-                        });
+                        var match = FindMatchingSummaryRow(summaries, dl.ObjectID, dl.__dataTableName, dl.nameLog);
 
                         if (match is IDictionary<string, object> rowDict)
                         {
@@ -741,16 +714,20 @@ public class WellDataRepository : IWellDataRepository
                                 dl.__WellName = wName;
                             }
 
-                            if (string.IsNullOrWhiteSpace(dl.description))
+                            if (rowDict.TryGetValue("QcScore", out var qcObj) && qcObj != null && qcObj != DBNull.Value &&
+                                double.TryParse(Convert.ToString(qcObj, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double summaryQc) &&
+                                double.IsFinite(summaryQc))
                             {
-                                if (rowDict.TryGetValue("QcScore", out var qcObj) && qcObj != null && qcObj != DBNull.Value)
+                                dl.QcScore ??= summaryQc;
+
+                                if (string.IsNullOrWhiteSpace(dl.description))
                                 {
                                     DateTime dt = DateTime.Now;
                                     if (rowDict.TryGetValue("ImportDate", out var dateObj) && dateObj != null && dateObj != DBNull.Value)
                                     {
                                         DateTime.TryParse(Convert.ToString(dateObj), out dt);
                                     }
-                                    dl.description = $"QC: {Convert.ToDouble(qcObj):F1}% • {dt:dd-MM-yyyy hh:mm tt}";
+                                    dl.description = ChannelValidationPolicy.FormatQcDescription(summaryQc, dt);
                                 }
                             }
                         }
@@ -780,9 +757,13 @@ public class WellDataRepository : IWellDataRepository
                     if (dict.TryGetValue("ImportDate", out var dtVal) && dtVal != null && dtVal != DBNull.Value)
                         DateTime.TryParse(Convert.ToString(dtVal), out dt);
 
-                    double qc = 0;
-                    if (dict.TryGetValue("QcScore", out var qcVal) && qcVal != null && qcVal != DBNull.Value)
-                        double.TryParse(Convert.ToString(qcVal), NumberStyles.Any, CultureInfo.InvariantCulture, out qc);
+                    double? qc = null;
+                    if (dict.TryGetValue("QcScore", out var qcVal) && qcVal != null && qcVal != DBNull.Value &&
+                        double.TryParse(Convert.ToString(qcVal, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedSummaryQc) &&
+                        double.IsFinite(parsedSummaryQc))
+                    {
+                        qc = parsedSummaryQc;
+                    }
 
                     list.Add(new DepthLog
                     {
@@ -792,7 +773,8 @@ public class WellDataRepository : IWellDataRepository
                         __WellName = wellName,
                         __dataTableName = rTbl,
                         comments = status,
-                        description = $"QC: {qc:F1}% • {dt:dd-MM-yyyy hh:mm tt}",
+                        QcScore = qc,
+                        description = ChannelValidationPolicy.FormatQcDescription(qc, dt),
                         creationDate = dt.ToString("dd-MMM-yyyy HH:mm:ss")
                     });
                 }
@@ -952,29 +934,44 @@ public class WellDataRepository : IWellDataRepository
         return clean;
     }
 
-    public static bool IsNullOrSentinelValue(string? rawVal, string? fileNullValue)
+    private static dynamic? FindMatchingSummaryRow(
+        IReadOnlyList<dynamic> summaries,
+        string? logId,
+        string? dataTableName,
+        string? logName)
     {
-        if (string.IsNullOrWhiteSpace(rawVal)) return true;
-        var trimmed = rawVal.Trim();
-        if (trimmed == "-999.25" || trimmed == "-9999" || trimmed == "-999") return true;
-        if (!string.IsNullOrEmpty(fileNullValue) && trimmed == fileNullValue.Trim()) return true;
-        if (double.TryParse(trimmed, NumberStyles.Any, CultureInfo.InvariantCulture, out double d))
+        if (!string.IsNullOrWhiteSpace(logId))
         {
-            if (Math.Abs(d - (-999.25)) < 0.0001 || Math.Abs(d - (-9999.0)) < 0.0001 || Math.Abs(d - (-999.0)) < 0.0001)
-                return true;
+            var byId = summaries.FirstOrDefault(s =>
+                s is IDictionary<string, object> d &&
+                d.TryGetValue("LogId", out var idO) &&
+                string.Equals(Convert.ToString(idO), logId, StringComparison.OrdinalIgnoreCase));
+            if (byId != null) return byId;
         }
-        return false;
+
+        if (!string.IsNullOrWhiteSpace(dataTableName))
+        {
+            var byTable = summaries.FirstOrDefault(s =>
+                s is IDictionary<string, object> d &&
+                d.TryGetValue("DataTableName", out var tblO) &&
+                string.Equals(Convert.ToString(tblO), dataTableName, StringComparison.OrdinalIgnoreCase));
+            if (byTable != null) return byTable;
+        }
+
+        if (!string.IsNullOrWhiteSpace(logName))
+        {
+            var byName = summaries.FirstOrDefault(s =>
+                s is IDictionary<string, object> d &&
+                d.TryGetValue("LogName", out var nameO) &&
+                string.Equals(Convert.ToString(nameO), logName, StringComparison.OrdinalIgnoreCase));
+            if (byName != null) return byName;
+        }
+
+        return null;
     }
 
-    private class ColumnPlan
-    {
-        public string SourceHeader { get; set; } = string.Empty;
-        public string DbColumnName { get; set; } = string.Empty;
-        public int SourceIndex { get; set; } = -1;
-        public bool IsDepthColumn { get; set; }
-        public bool IsHookloadColumn { get; set; }
-        public bool IsDateTimeColumn { get; set; }
-    }
+    public static bool IsNullOrSentinelValue(string? rawVal, string? fileNullValue)
+        => ChannelValidationPolicy.IsNullOrSentinel(rawVal, ChannelValidationPolicy.BuildNullTokens(fileNullValue));
 
     public async Task CreateDynamicTimelogTableAsync(string tableName, List<ChannelMapping> mappings)
     {
@@ -1155,7 +1152,27 @@ public class WellDataRepository : IWellDataRepository
             excludedHeaders.Add("LOG_TIME");
         }
 
-        // 2. Determine columns and map to source headers
+        // 2. Check existing table schema upfront so column classification uses declared DB metadata (e.g., VARCHAR/TEXT) once
+        bool tableExists = false;
+        var existingTableColTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        using (var checkCmd = connection.CreateCommand())
+        {
+            checkCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=@tName;";
+            var pName = checkCmd.CreateParameter();
+            pName.ParameterName = "@tName";
+            pName.Value = tableName;
+            checkCmd.Parameters.Add(pName);
+            tableExists = Convert.ToInt32(checkCmd.ExecuteScalar()) > 0;
+        }
+
+        if (tableExists)
+        {
+            existingTableColTypes = await GetTableColumnTypesAsync(tableName);
+        }
+        var existingTableCols = new HashSet<string>(existingTableColTypes.Keys, StringComparer.OrdinalIgnoreCase);
+
+        // 3. Build column plans ONCE per import via shared ChannelValidationPolicy
         var columnPlans = new List<ColumnPlan>();
         var distinctNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1205,31 +1222,18 @@ public class WellDataRepository : IWellDataRepository
             }
             distinctNames.Add(finalName);
 
-            columnPlans.Add(new ColumnPlan
-            {
-                SourceHeader = header,
-                DbColumnName = finalName,
-                IsDepthColumn = targetChannel.Equals("DEPTH", StringComparison.OrdinalIgnoreCase) || targetChannel.Equals("Depth", StringComparison.OrdinalIgnoreCase),
-                IsHookloadColumn = targetChannel.Equals("HKLD", StringComparison.OrdinalIgnoreCase) || targetChannel.Equals("Hookload", StringComparison.OrdinalIgnoreCase),
-                IsDateTimeColumn = targetChannel.Equals("DATETIME", StringComparison.OrdinalIgnoreCase) ||
-                                   targetChannel.Equals("DATE_TIME", StringComparison.OrdinalIgnoreCase) ||
-                                   targetChannel.Equals("TIME", StringComparison.OrdinalIgnoreCase) ||
-                                   targetChannel.Equals("DATE", StringComparison.OrdinalIgnoreCase)
-            });
-        }
+            int srcIdx = ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, header);
+            existingTableColTypes.TryGetValue(finalName, out var existingSqlType);
 
-        // Map column plan source indices
-        for (int i = 0; i < columnPlans.Count; i++)
-        {
-            int idx = sourceHeaders.FindIndex(h => h.Equals(columnPlans[i].SourceHeader, StringComparison.OrdinalIgnoreCase));
-            if (idx < 0)
-            {
-                if (columnPlans[i].SourceHeader.StartsWith("#") && int.TryParse(columnPlans[i].SourceHeader.Substring(1), out int numIdx))
-                {
-                    idx = numIdx;
-                }
-            }
-            columnPlans[i].SourceIndex = idx;
+            columnPlans.Add(ChannelValidationPolicy.BuildColumnPlan(
+                header,
+                finalName,
+                srcIdx,
+                targetChannel,
+                map.DataType,
+                existingSqlType,
+                fileMetadata,
+                isTimeLog));
         }
 
         // Final safety filter for TimeLog split datetime mode: exclude split date & time columns from columnPlans
@@ -1259,31 +1263,20 @@ public class WellDataRepository : IWellDataRepository
             }).ToList();
         }
 
-        // Ensure primary DATETIME column plan is present for TimeLog tables
-        if (isTimeLog && !columnPlans.Any(p => p.DbColumnName.Equals("DATETIME", StringComparison.OrdinalIgnoreCase)))
+        // Ensure primary DATETIME column plan is present for TimeLog tables (or tables containing DATETIME column)
+        if ((isTimeLog || existingTableCols.Contains("DATETIME")) &&
+            !columnPlans.Any(p => p.DbColumnName.Equals("DATETIME", StringComparison.OrdinalIgnoreCase)))
         {
-            columnPlans.Insert(0, new ColumnPlan
-            {
-                SourceHeader = separateDateColHeader ?? "DATETIME",
-                DbColumnName = "DATETIME",
-                IsDateTimeColumn = true,
-                SourceIndex = -1
-            });
+            columnPlans.Insert(0, ChannelValidationPolicy.BuildColumnPlan(
+                separateDateColHeader ?? "DATETIME",
+                "DATETIME",
+                -1,
+                "DATETIME",
+                "DateTime",
+                null,
+                fileMetadata,
+                isTimeLogContext: true));
             distinctNames.Add("DATETIME");
-        }
-
-        // 3. Check if table already exists (e.g. created by DepthLogService.AddDepthLog / TimeLogService.addTimeLog)
-        bool tableExists = false;
-        var existingTableCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        using (var checkCmd = connection.CreateCommand())
-        {
-            checkCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=@tName;";
-            var pName = checkCmd.CreateParameter();
-            pName.ParameterName = "@tName";
-            pName.Value = tableName;
-            checkCmd.Parameters.Add(pName);
-            tableExists = Convert.ToInt32(checkCmd.ExecuteScalar()) > 0;
         }
 
         if (!tableExists)
@@ -1306,27 +1299,12 @@ public class WellDataRepository : IWellDataRepository
         }
         else
         {
-            using (var infoCmd = connection.CreateCommand())
-            {
-                infoCmd.CommandText = $"PRAGMA table_info([{tableName}]);";
-                using var infoReader = infoCmd.ExecuteReader();
-                while (infoReader.Read())
-                {
-                    var cName = infoReader["name"]?.ToString();
-                    if (!string.IsNullOrEmpty(cName))
-                        existingTableCols.Add(cName);
-                }
-            }
-
             // Dynamically create any missing columns in target table
             foreach (var plan in columnPlans)
             {
-                if (isSplit)
+                if (isSplit && excludedHeaders.Contains(plan.DbColumnName))
                 {
-                    if (excludedHeaders.Contains(plan.DbColumnName))
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 if (!existingTableCols.Contains(plan.DbColumnName))
@@ -1339,20 +1317,6 @@ public class WellDataRepository : IWellDataRepository
                     existingTableCols.Add(plan.DbColumnName);
                 }
             }
-        }
-
-        // Ensure primary DATETIME column plan is present for TimeLog tables (or tables containing DATETIME column)
-        if ((isTimeLog || existingTableCols.Contains("DATETIME")) &&
-            !columnPlans.Any(p => p.DbColumnName.Equals("DATETIME", StringComparison.OrdinalIgnoreCase)))
-        {
-            columnPlans.Insert(0, new ColumnPlan
-            {
-                SourceHeader = separateDateColHeader ?? "DATETIME",
-                DbColumnName = "DATETIME",
-                IsDateTimeColumn = true,
-                SourceIndex = -1
-            });
-            existingTableCols.Add("DATETIME");
         }
 
         bool hasDataIndex = existingTableCols.Contains("DATA_INDEX");
@@ -1410,6 +1374,8 @@ public class WellDataRepository : IWellDataRepository
             }
         }
 
+        var nullTokens = ChannelValidationPolicy.BuildNullTokens(fileMetadata?.NullValue);
+        int depthPlanIdx = columnPlans.FindIndex(p => p.IsDepthColumn);
         int totalRows = 0;
         int validRows = 0;
         int nonSequentialCount = 0;
@@ -1439,134 +1405,66 @@ public class WellDataRepository : IWellDataRepository
                 {
                     pDataIndex.Value = totalRows;
                 }
-                bool isRowValid = true;
-                bool depthIsNull = false;
 
-                // --- [NEW LOGIC (TimeLog DateTime parsing using TimeLogDateTimeParser and full QC validation)] ---
-                string? rowFormattedDate = null;
-                bool dateTimeParsedOk = false;
+                var eval = RowQcEvaluator.EvaluateRow(
+                    tokens,
+                    columnPlans,
+                    nullTokens,
+                    dateTimeOptions,
+                    requireDateTime: isTimeLog && dateTimeOptions != null,
+                    requireDepth: !isTimeLog);
 
-                if (isTimeLog && dateTimeOptions != null)
+                if (isTimeLog && eval.HasValidDateTime && !string.IsNullOrEmpty(eval.FormattedDateTime))
                 {
-                    dateTimeParsedOk = TimeLogDateTimeParser.TryParse(tokens, dateTimeOptions, out var parsedDt, out rowFormattedDate);
-                    if (dateTimeParsedOk && !string.IsNullOrEmpty(rowFormattedDate))
-                    {
-                        if (minDate == null) minDate = rowFormattedDate;
-                        maxDate = rowFormattedDate;
+                    if (minDate == null) minDate = eval.FormattedDateTime;
+                    maxDate = eval.FormattedDateTime;
 
-                        if (prevDateTime.HasValue)
-                        {
-                            if (parsedDt < prevDateTime.Value)
-                            {
-                                nonSequentialCount++;
-                                if (validationMessages.Count < 20)
-                                {
-                                    validationMessages.Add($"Row {totalRows}: Timestamp {rowFormattedDate} is earlier than previous timestamp {prevFormattedDate}.");
-                                }
-                            }
-                        }
-                        prevDateTime = parsedDt;
-                        prevFormattedDate = rowFormattedDate;
-                    }
-                    else
+                    if (prevDateTime.HasValue && eval.ParsedDateTime < prevDateTime.Value)
                     {
-                        isRowValid = false;
+                        nonSequentialCount++;
+                        if (validationMessages.Count < 20)
+                        {
+                            validationMessages.Add($"Row {totalRows}: Timestamp {eval.FormattedDateTime} is earlier than previous timestamp {prevFormattedDate}.");
+                        }
                     }
+                    prevDateTime = eval.ParsedDateTime;
+                    prevFormattedDate = eval.FormattedDateTime;
+                }
+                else if (!isTimeLog && eval.HasValidDateTime && !string.IsNullOrEmpty(eval.FormattedDateTime))
+                {
+                    if (minDate == null) minDate = eval.FormattedDateTime;
+                    maxDate = eval.FormattedDateTime;
+                }
+
+                if (depthPlanIdx >= 0 && eval.ParameterValues[depthPlanIdx] is double dblDepth)
+                {
+                    if (!firstDepth.HasValue) firstDepth = dblDepth;
+                    if (prevDepth.HasValue && calculatedStep == null)
+                    {
+                        double diff = Math.Abs(dblDepth - prevDepth.Value);
+                        if (diff > 0.00001)
+                        {
+                            calculatedStep = diff.ToString("0.####", CultureInfo.InvariantCulture);
+                        }
+                    }
+                    prevDepth = dblDepth;
+                    lastDepth = dblDepth;
+
+                    if (!minDepth.HasValue || dblDepth < minDepth.Value) minDepth = dblDepth;
+                    if (!maxDepth.HasValue || dblDepth > maxDepth.Value) maxDepth = dblDepth;
                 }
 
                 for (int i = 0; i < columnPlans.Count; i++)
                 {
-                    if (columnPlans[i].IsDateTimeColumn)
-                    {
-                        if (columnPlans[i].DbColumnName.Equals("DATETIME", StringComparison.OrdinalIgnoreCase) && rowFormattedDate != null)
-                        {
-                            cmdParams[i].Value = rowFormattedDate;
-                        }
-                        else if (rowFormattedDate != null && columnPlans[i].SourceIndex < 0)
-                        {
-                            cmdParams[i].Value = rowFormattedDate;
-                        }
-                        else
-                        {
-                            int sIdx = columnPlans[i].SourceIndex;
-                            string? raw = (sIdx >= 0 && sIdx < tokens.Length) ? tokens[sIdx] : null;
-                            if (string.IsNullOrWhiteSpace(raw))
-                            {
-                                cmdParams[i].Value = DBNull.Value;
-                                if (isTimeLog && columnPlans[i].DbColumnName.Equals("DATETIME", StringComparison.OrdinalIgnoreCase)) isRowValid = false;
-                            }
-                            else
-                            {
-                                cmdParams[i].Value = raw.Trim();
-                                if (minDate == null) minDate = raw.Trim();
-                                maxDate = raw.Trim();
-                            }
-                        }
-                        continue;
-                    }
-
-                    int srcIdx = columnPlans[i].SourceIndex;
-                    string? rawVal = (srcIdx >= 0 && srcIdx < tokens.Length) ? tokens[srcIdx] : null;
-
-                    if (IsNullOrSentinelValue(rawVal, fileMetadata?.NullValue))
-                    {
-                        cmdParams[i].Value = DBNull.Value;
-                        if (columnPlans[i].IsDepthColumn)
-                        {
-                            isRowValid = false;
-                            depthIsNull = true;
-                        }
-                    }
-                    else if (double.TryParse(rawVal, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblVal))
-                    {
-                        cmdParams[i].Value = dblVal;
-                        if (double.IsNaN(dblVal) || double.IsInfinity(dblVal)) isRowValid = false;
-
-                        if (columnPlans[i].IsHookloadColumn && dblVal < 0) isRowValid = false;
-                        if (columnPlans[i].IsDepthColumn)
-                        {
-                            if (dblVal < 0) isRowValid = false;
-                            if (!firstDepth.HasValue) firstDepth = dblVal;
-                            if (prevDepth.HasValue && calculatedStep == null)
-                            {
-                                double diff = Math.Abs(dblVal - prevDepth.Value);
-                                if (diff > 0.00001)
-                                {
-                                    calculatedStep = diff.ToString("0.####", CultureInfo.InvariantCulture);
-                                }
-                            }
-                            prevDepth = dblVal;
-                            lastDepth = dblVal;
-
-                            if (!minDepth.HasValue || dblVal < minDepth.Value) minDepth = dblVal;
-                            if (!maxDepth.HasValue || dblVal > maxDepth.Value) maxDepth = dblVal;
-                        }
-
-                        var colUpper = columnPlans[i].DbColumnName.ToUpperInvariant();
-                        if ((colUpper.Contains("RPM") || colUpper.Contains("SPPA") || colUpper.Contains("PRESS") ||
-                             colUpper.Contains("PUMP") || colUpper.Contains("TORQ") || colUpper.Contains("TQA") ||
-                             colUpper.Contains("WOB") || colUpper.Contains("GAMMA") || colUpper == "GR") && dblVal < 0)
-                        {
-                            isRowValid = false;
-                        }
-                    }
-                    else
-                    {
-                        cmdParams[i].Value = rawVal.Trim();
-                        isRowValid = false;
-                        if (columnPlans[i].IsDepthColumn)
-                        {
-                            depthIsNull = true;
-                        }
-                    }
+                    cmdParams[i].Value = eval.ParameterValues[i] ?? DBNull.Value;
                 }
 
-                if (isRowValid) validRows++;
+                if (eval.IsRowValid) validRows++;
 
+                bool depthIsNull = !isTimeLog && depthPlanIdx >= 0 && eval.ParameterValues[depthPlanIdx] is not double;
                 if (isTimeLog)
                 {
-                    // For TimeLog: insert row if DATETIME was successfully parsed (or if no explicit options configured)
-                    if (dateTimeOptions == null || dateTimeParsedOk)
+                    if (dateTimeOptions == null || eval.HasValidDateTime)
                     {
                         insertCmd.ExecuteNonQuery();
                     }
@@ -1607,7 +1505,7 @@ public class WellDataRepository : IWellDataRepository
             throw;
         }
 
-        double finalQcScore = totalRows > 0 ? ((double)validRows / totalRows * 100.0) : 0.0;
+        var qcSummary = ChannelValidationPolicy.ComputeQcSummary(totalRows, validRows);
         string? stepIncrement = !string.IsNullOrEmpty(fileMetadata?.StepIncrement) ? fileMetadata.StepIncrement : calculatedStep;
         string? lastDataIndex = lastDepth.HasValue ? lastDepth.Value.ToString(CultureInfo.InvariantCulture) : null;
 
@@ -1624,7 +1522,8 @@ public class WellDataRepository : IWellDataRepository
             TableName = tableName,
             TotalRows = totalRows,
             ValidRows = validRows,
-            QcScore = finalQcScore,
+            QcScore = qcSummary.LegacyScore,
+            NullableQcScore = qcSummary.NullableScore,
             MinDepth = minDepth,
             MaxDepth = maxDepth,
             FirstDepth = firstDepth,
@@ -1641,12 +1540,17 @@ public class WellDataRepository : IWellDataRepository
 
     public async Task<List<string>> GetTableColumnsAsync(string tableName)
     {
+        var colTypes = await GetTableColumnTypesAsync(tableName);
+        return colTypes.Keys.ToList();
+    }
+
+    private async Task<Dictionary<string, string>> GetTableColumnTypesAsync(string tableName)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!_session.IsProjectOpen || string.IsNullOrWhiteSpace(tableName))
-            return new List<string>();
+            return result;
 
         var connection = _session.GetConnection();
-        var columns = new List<string>();
-
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"PRAGMA table_info([{tableName}]);";
         using var reader = await cmd.ExecuteReaderAsync();
@@ -1655,11 +1559,11 @@ public class WellDataRepository : IWellDataRepository
             var colName = reader["name"]?.ToString();
             if (!string.IsNullOrWhiteSpace(colName))
             {
-                columns.Add(colName);
+                result[colName] = reader["type"]?.ToString() ?? string.Empty;
             }
         }
 
-        return columns;
+        return result;
     }
 
     /// <summary>
@@ -1719,7 +1623,8 @@ public class WellDataRepository : IWellDataRepository
         if (!tableExists)
             throw new InvalidOperationException($"Target table '{tableName}' does not exist in the database.");
 
-        var existingTableCols = new HashSet<string>(await GetTableColumnsAsync(tableName), StringComparer.OrdinalIgnoreCase);
+        var existingTableColTypes = await GetTableColumnTypesAsync(tableName);
+        var existingTableCols = new HashSet<string>(existingTableColTypes.Keys, StringComparer.OrdinalIgnoreCase);
 
         // 3. Filter mappings: ONLY mapped columns that exist in the target table (excluding DEPTH)
         // Strictly prevents creation of any new columns and prevents alteration of existing column names
@@ -1743,46 +1648,52 @@ public class WellDataRepository : IWellDataRepository
         var sourceHeaders = reader.GetHeaders(filePath, columnHeadingRow, worksheetName, delimiter);
 
         // Map depth source column index
-        int depthSourceIndex = sourceHeaders.FindIndex(h => h.Equals(depthMapping.CsvColumnHeader, StringComparison.OrdinalIgnoreCase));
-        if (depthSourceIndex < 0 && depthMapping.CsvColumnHeader.StartsWith("#") && int.TryParse(depthMapping.CsvColumnHeader.Substring(1), out int numDepthIdx))
-        {
-            depthSourceIndex = numDepthIdx;
-        }
-
+        int depthSourceIndex = ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, depthMapping.CsvColumnHeader);
         if (depthSourceIndex < 0)
         {
             throw new InvalidOperationException($"Source column '{depthMapping.CsvColumnHeader}' for DEPTH not found in file headers.");
         }
 
-        // Map curve source column indices
+        string depthDbCol = existingTableCols.FirstOrDefault(c => c.Equals("DEPTH", StringComparison.OrdinalIgnoreCase)) ?? "DEPTH";
+        existingTableColTypes.TryGetValue(depthDbCol, out var depthSqlType);
+
+        var depthPlan = ChannelValidationPolicy.BuildColumnPlan(
+            depthMapping.CsvColumnHeader,
+            depthDbCol,
+            depthSourceIndex,
+            "DEPTH",
+            depthMapping.DataType,
+            depthSqlType,
+            fileMetadata,
+            isTimeLogContext: false);
+
+        // Map curve source column plans ONCE using shared ChannelValidationPolicy
         var curvePlans = new List<ColumnPlan>();
+        var evalPlans = new List<ColumnPlan> { depthPlan };
         for (int i = 0; i < validCurveMappings.Count; i++)
         {
             var map = validCurveMappings[i];
-            int sIdx = sourceHeaders.FindIndex(h => h.Equals(map.CsvColumnHeader, StringComparison.OrdinalIgnoreCase));
-            if (sIdx < 0 && map.CsvColumnHeader.StartsWith("#") && int.TryParse(map.CsvColumnHeader.Substring(1), out int numIdx))
-            {
-                sIdx = numIdx;
-            }
-
+            int sIdx = ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, map.CsvColumnHeader);
             if (sIdx >= 0)
             {
-                // Find exact casing from existing table columns
                 var exactDbCol = existingTableCols.First(c => c.Equals(map.MappedVumaxChannel, StringComparison.OrdinalIgnoreCase));
-                curvePlans.Add(new ColumnPlan
-                {
-                    SourceHeader = map.CsvColumnHeader,
-                    DbColumnName = exactDbCol,
-                    SourceIndex = sIdx,
-                    IsDepthColumn = false,
-                    IsHookloadColumn = exactDbCol.Equals("HKLD", StringComparison.OrdinalIgnoreCase)
-                });
+                existingTableColTypes.TryGetValue(exactDbCol, out var curveSqlType);
+                var plan = ChannelValidationPolicy.BuildColumnPlan(
+                    map.CsvColumnHeader,
+                    exactDbCol,
+                    sIdx,
+                    map.MappedVumaxChannel,
+                    map.DataType,
+                    curveSqlType,
+                    fileMetadata,
+                    isTimeLogContext: false);
+                curvePlans.Add(plan);
+                evalPlans.Add(plan);
             }
         }
 
         // 5. Ensure unique index on DEPTH exists for UPSERT; if duplicates already exist in the table
         // (or an existing non-unique index prevents ON CONFLICT), fall back to UPDATE + INSERT.
-        string depthDbCol = existingTableCols.FirstOrDefault(c => c.Equals("DEPTH", StringComparison.OrdinalIgnoreCase)) ?? "DEPTH";
         bool hasUniqueKeyIndex = false;
         try
         {
@@ -1913,6 +1824,7 @@ public class WellDataRepository : IWellDataRepository
         double? lastDepth = null;
         double? prevDepth = null;
         string? calculatedStep = null;
+        var nullTokens = ChannelValidationPolicy.BuildNullTokens(fileMetadata?.NullValue);
         const int batchSize = 50000;
 
         DbTransaction? transaction = connection.BeginTransaction();
@@ -1929,16 +1841,20 @@ public class WellDataRepository : IWellDataRepository
                 cancellationToken.ThrowIfCancellationRequested();
                 totalRows++;
 
-                string? rawDepth = (depthSourceIndex >= 0 && depthSourceIndex < tokens.Length) ? tokens[depthSourceIndex] : null;
-                if (IsNullOrSentinelValue(rawDepth, fileMetadata?.NullValue) ||
-                    !double.TryParse(rawDepth, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblDepth))
+                var eval = RowQcEvaluator.EvaluateRow(
+                    tokens,
+                    evalPlans,
+                    nullTokens,
+                    requireDateTime: false,
+                    requireDepth: true);
+
+                if (eval.ParameterValues[0] is not double dblDepth)
                 {
-                    // Invalid depth: skip row
+                    // Invalid/missing/sentinel depth: cannot UPSERT key; totalRows already incremented so QC drops.
                     continue;
                 }
 
                 pDepth.Value = dblDepth;
-                bool isRowValid = !double.IsNaN(dblDepth) && !double.IsInfinity(dblDepth) && dblDepth >= 0;
 
                 if (!firstDepth.HasValue) firstDepth = dblDepth;
                 if (prevDepth.HasValue && calculatedStep == null)
@@ -1955,29 +1871,12 @@ public class WellDataRepository : IWellDataRepository
                 if (!minDepth.HasValue || dblDepth < minDepth.Value) minDepth = dblDepth;
                 if (!maxDepth.HasValue || dblDepth > maxDepth.Value) maxDepth = dblDepth;
 
-                // Bind curve parameters
                 for (int i = 0; i < curvePlans.Count; i++)
                 {
-                    int sIdx = curvePlans[i].SourceIndex;
-                    string? raw = (sIdx >= 0 && sIdx < tokens.Length) ? tokens[sIdx] : null;
-
-                    if (IsNullOrSentinelValue(raw, fileMetadata?.NullValue))
-                    {
-                        curveParams[i].Value = DBNull.Value;
-                    }
-                    else if (double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblVal))
-                    {
-                        curveParams[i].Value = dblVal;
-                        if (double.IsNaN(dblVal) || double.IsInfinity(dblVal)) isRowValid = false;
-                        if (curvePlans[i].IsHookloadColumn && dblVal < 0) isRowValid = false;
-                    }
-                    else
-                    {
-                        curveParams[i].Value = raw.Trim();
-                    }
+                    curveParams[i].Value = eval.ParameterValues[i + 1] ?? DBNull.Value;
                 }
 
-                if (isRowValid) validRows++;
+                if (eval.IsRowValid) validRows++;
                 if (hasUniqueKeyIndex)
                 {
                     updateCmd.ExecuteNonQuery();
@@ -2034,7 +1933,7 @@ public class WellDataRepository : IWellDataRepository
             throw;
         }
 
-        double finalQcScore = totalRows > 0 ? ((double)validRows / totalRows * 100.0) : 0.0;
+        var qcSummary = ChannelValidationPolicy.ComputeQcSummary(totalRows, validRows);
         string? stepIncrement = !string.IsNullOrEmpty(fileMetadata?.StepIncrement) ? fileMetadata.StepIncrement : calculatedStep;
         string? lastDataIndex = lastDepth.HasValue ? lastDepth.Value.ToString(CultureInfo.InvariantCulture) : null;
 
@@ -2051,7 +1950,8 @@ public class WellDataRepository : IWellDataRepository
             TableName = tableName,
             TotalRows = totalRows,
             ValidRows = validRows,
-            QcScore = finalQcScore,
+            QcScore = qcSummary.LegacyScore,
+            NullableQcScore = qcSummary.NullableScore,
             MinDepth = minDepth,
             MaxDepth = maxDepth,
             FirstDepth = firstDepth,
@@ -2111,7 +2011,8 @@ public class WellDataRepository : IWellDataRepository
         if (!tableExists)
             throw new InvalidOperationException($"Target table '{tableName}' does not exist in the database.");
 
-        var existingTableCols = new HashSet<string>(await GetTableColumnsAsync(tableName), StringComparer.OrdinalIgnoreCase);
+        var existingTableColTypes = await GetTableColumnTypesAsync(tableName);
+        var existingTableCols = new HashSet<string>(existingTableColTypes.Keys, StringComparer.OrdinalIgnoreCase);
 
         bool isDateTimeComparison = updateMethod == UpdateMethodType.DateTimeComaparision;
         string keyColName = isDateTimeComparison ? "DATETIME" : "DEPTH";
@@ -2230,11 +2131,7 @@ public class WellDataRepository : IWellDataRepository
         int keySourceIndex = -1;
         if (keyMapping != null && !string.IsNullOrWhiteSpace(keyMapping.CsvColumnHeader))
         {
-            keySourceIndex = sourceHeaders.FindIndex(h => h.Equals(keyMapping.CsvColumnHeader, StringComparison.OrdinalIgnoreCase));
-            if (keySourceIndex < 0 && keyMapping.CsvColumnHeader.StartsWith("#") && int.TryParse(keyMapping.CsvColumnHeader.Substring(1), out int numIdx))
-            {
-                keySourceIndex = numIdx;
-            }
+            keySourceIndex = ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, keyMapping.CsvColumnHeader);
         }
 
         if (dateTimeOptions != null && keySourceIndex >= 0 && dateTimeOptions.SingleDateTimeColIdx < 0)
@@ -2242,28 +2139,53 @@ public class WellDataRepository : IWellDataRepository
             dateTimeOptions.SingleDateTimeColIdx = keySourceIndex;
         }
 
-        // Map curve source column indices
+        var effectiveDtOptions = isDateTimeComparison
+            ? (dateTimeOptions ?? new TimeLogDateTimeOptions { SingleDateTimeColIdx = keySourceIndex, DateFormat = DateFormatType.ISOFormat })
+            : null;
+
+        existingTableColTypes.TryGetValue(keyColName, out var keySqlType);
+        var keyPlan = isDateTimeComparison
+            ? ChannelValidationPolicy.BuildColumnPlan(
+                keyMapping?.CsvColumnHeader ?? separateDateColHeader ?? "DATETIME",
+                "DATETIME",
+                keySourceIndex,
+                "DATETIME",
+                "DateTime",
+                keySqlType,
+                fileMetadata,
+                isTimeLogContext: true)
+            : ChannelValidationPolicy.BuildColumnPlan(
+                keyMapping?.CsvColumnHeader ?? "DEPTH",
+                "DEPTH",
+                keySourceIndex,
+                "DEPTH",
+                keyMapping?.DataType,
+                keySqlType,
+                fileMetadata,
+                isTimeLogContext: true);
+
+        // Map curve source column plans ONCE using shared ChannelValidationPolicy
         var curvePlans = new List<ColumnPlan>();
+        var evalPlans = new List<ColumnPlan> { keyPlan };
         for (int i = 0; i < validCurveMappings.Count; i++)
         {
             var map = validCurveMappings[i];
-            int sIdx = sourceHeaders.FindIndex(h => h.Equals(map.CsvColumnHeader, StringComparison.OrdinalIgnoreCase));
-            if (sIdx < 0 && map.CsvColumnHeader.StartsWith("#") && int.TryParse(map.CsvColumnHeader.Substring(1), out int numIdx))
-            {
-                sIdx = numIdx;
-            }
-
+            int sIdx = ChannelValidationPolicy.ResolveHeaderIndex(sourceHeaders, map.CsvColumnHeader);
             if (sIdx >= 0)
             {
                 var exactDbCol = existingTableCols.First(c => c.Equals(map.MappedVumaxChannel, StringComparison.OrdinalIgnoreCase));
-                curvePlans.Add(new ColumnPlan
-                {
-                    SourceHeader = map.CsvColumnHeader,
-                    DbColumnName = exactDbCol,
-                    SourceIndex = sIdx,
-                    IsDepthColumn = exactDbCol.Equals("DEPTH", StringComparison.OrdinalIgnoreCase),
-                    IsHookloadColumn = exactDbCol.Equals("HKLD", StringComparison.OrdinalIgnoreCase)
-                });
+                existingTableColTypes.TryGetValue(exactDbCol, out var curveSqlType);
+                var plan = ChannelValidationPolicy.BuildColumnPlan(
+                    map.CsvColumnHeader,
+                    exactDbCol,
+                    sIdx,
+                    map.MappedVumaxChannel,
+                    map.DataType,
+                    curveSqlType,
+                    fileMetadata,
+                    isTimeLogContext: true);
+                curvePlans.Add(plan);
+                evalPlans.Add(plan);
             }
         }
 
@@ -2366,6 +2288,7 @@ public class WellDataRepository : IWellDataRepository
         string? maxDate = null;
         double? minDepth = null;
         double? maxDepth = null;
+        var nullTokens = ChannelValidationPolicy.BuildNullTokens(fileMetadata?.NullValue);
         const int batchSize = 50000;
 
         DbTransaction? transaction = connection.BeginTransaction();
@@ -2382,26 +2305,24 @@ public class WellDataRepository : IWellDataRepository
                 cancellationToken.ThrowIfCancellationRequested();
                 totalRows++;
 
-                bool isRowValid = true;
+                var eval = RowQcEvaluator.EvaluateRow(
+                    tokens,
+                    evalPlans,
+                    nullTokens,
+                    effectiveDtOptions,
+                    requireDateTime: isDateTimeComparison,
+                    requireDepth: !isDateTimeComparison);
 
                 if (isDateTimeComparison)
                 {
-                    string formattedDt;
-                    DateTime parsedDt = default;
-                    if (dateTimeOptions != null)
+                    if (!eval.HasValidDateTime || string.IsNullOrEmpty(eval.FormattedDateTime))
                     {
-                        if (!TimeLogDateTimeParser.TryParse(tokens, dateTimeOptions, out parsedDt, out formattedDt))
-                        {
-                            continue; // Skip row if DATETIME cannot be parsed
-                        }
-                    }
-                    else
-                    {
-                        string? rawDt = (keySourceIndex >= 0 && keySourceIndex < tokens.Length) ? tokens[keySourceIndex] : null;
-                        if (string.IsNullOrWhiteSpace(rawDt)) continue;
-                        formattedDt = rawDt.Trim();
+                        // Missing/sentinel/unparseable DATETIME cannot be keyed in UPSERT; totalRows already incremented so QC drops.
+                        continue;
                     }
 
+                    string formattedDt = eval.FormattedDateTime;
+                    DateTime parsedDt = eval.ParsedDateTime;
                     pKey.Value = formattedDt;
                     if (minDate == null) minDate = formattedDt;
                     maxDate = formattedDt;
@@ -2422,40 +2343,22 @@ public class WellDataRepository : IWellDataRepository
                 }
                 else
                 {
-                    string? rawDepth = (keySourceIndex >= 0 && keySourceIndex < tokens.Length) ? tokens[keySourceIndex] : null;
-                    if (IsNullOrSentinelValue(rawDepth, fileMetadata?.NullValue) || !double.TryParse(rawDepth, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblDepth))
+                    if (eval.ParameterValues[0] is not double dblDepth)
                     {
                         continue;
                     }
+
                     pKey.Value = dblDepth;
                     if (!minDepth.HasValue || dblDepth < minDepth.Value) minDepth = dblDepth;
                     if (!maxDepth.HasValue || dblDepth > maxDepth.Value) maxDepth = dblDepth;
                 }
 
-                // Bind curve parameters
                 for (int i = 0; i < curvePlans.Count; i++)
                 {
-                    int sIdx = curvePlans[i].SourceIndex;
-                    string? raw = (sIdx >= 0 && sIdx < tokens.Length) ? tokens[sIdx] : null;
-
-                    if (IsNullOrSentinelValue(raw, fileMetadata?.NullValue))
-                    {
-                        curveParams[i].Value = DBNull.Value;
-                    }
-                    else if (double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out double dblVal))
-                    {
-                        curveParams[i].Value = dblVal;
-                        if (double.IsNaN(dblVal) || double.IsInfinity(dblVal)) isRowValid = false;
-                        if (curvePlans[i].IsHookloadColumn && dblVal < 0) isRowValid = false;
-                        if (curvePlans[i].IsDepthColumn && dblVal < 0) isRowValid = false;
-                    }
-                    else
-                    {
-                        curveParams[i].Value = raw.Trim();
-                    }
+                    curveParams[i].Value = eval.ParameterValues[i + 1] ?? DBNull.Value;
                 }
 
-                if (isRowValid) validRows++;
+                if (eval.IsRowValid) validRows++;
                 if (hasUniqueKeyIndex)
                 {
                     updateCmd.ExecuteNonQuery();
@@ -2512,7 +2415,7 @@ public class WellDataRepository : IWellDataRepository
             throw;
         }
 
-        double finalQcScore = totalRows > 0 ? ((double)validRows / totalRows * 100.0) : 0.0;
+        var qcSummary = ChannelValidationPolicy.ComputeQcSummary(totalRows, validRows);
 
         progress?.Report(new ImportProgressReport
         {
@@ -2527,7 +2430,8 @@ public class WellDataRepository : IWellDataRepository
             TableName = tableName,
             TotalRows = totalRows,
             ValidRows = validRows,
-            QcScore = finalQcScore,
+            QcScore = qcSummary.LegacyScore,
+            NullableQcScore = qcSummary.NullableScore,
             MinDepth = minDepth,
             MaxDepth = maxDepth,
             MinDate = minDate,

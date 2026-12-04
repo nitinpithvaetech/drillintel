@@ -280,11 +280,18 @@ public class ImportDepthLogService
                 desc = d;
             }
 
+            string? declaredMetaType = null;
+            if (metadata?.CurveDataTypes != null && metadata.CurveDataTypes.TryGetValue(sourceHeader, out var mdt))
+                declaredMetaType = mdt;
+            bool isExplicitString = !ChannelValidationPolicy.IsKnownNumericChannel(finalMnemonic) &&
+                                    !string.IsNullOrWhiteSpace(declaredMetaType) &&
+                                    ChannelValidationPolicy.ClassifyColumn(sourceHeader, finalMnemonic, fileMetadata: metadata, isTimeLogContext: false) == ChannelDataType.Text;
+
             var channel = new LogChannel
             {
                 mnemonic = finalMnemonic,
                 curveDescription = desc,
-                typeLogData = "Double",
+                typeLogData = isExplicitString ? "String" : "Double",
                 unit = unit,
                 ColumnOrder = order++,
                 witsmlMnemonic = finalMnemonic
@@ -415,7 +422,8 @@ public class ImportDepthLogService
                 cancellationToken);
 
             // Update DepthLog metadata
-            existingLog.description = $"QC: {importResult.QcScore:F1}% • {DateTime.Now:dd-MM-yyyy hh:mm tt}";
+            existingLog.QcScore = importResult.NullableQcScore;
+            existingLog.description = ChannelValidationPolicy.FormatQcDescription(importResult.NullableQcScore, DateTime.Now);
             if (importResult.MinDepth.HasValue)
                 existingLog.startIndex = importResult.MinDepth.Value.ToString(CultureInfo.InvariantCulture);
             if (importResult.MaxDepth.HasValue)
@@ -472,7 +480,8 @@ public class ImportDepthLogService
             cancellationToken);
 
         // 6. Update DepthLog metadata
-        depthLog.description = $"QC: {result.QcScore:F1}% • {DateTime.Now:dd-MM-yyyy hh:mm tt}";
+        depthLog.QcScore = result.NullableQcScore;
+        depthLog.description = ChannelValidationPolicy.FormatQcDescription(result.NullableQcScore, DateTime.Now);
         if (result.MinDepth.HasValue)
             depthLog.startIndex = result.MinDepth.Value.ToString(CultureInfo.InvariantCulture);
         if (result.MaxDepth.HasValue)

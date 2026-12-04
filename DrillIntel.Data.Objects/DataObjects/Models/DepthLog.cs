@@ -66,6 +66,7 @@ namespace DrillIntel.Data.Objects.DataObjects.Models
         public enumDuplicateAction DuplicateAction { get; set; } = enumDuplicateAction.OverwriteDuplicates;
 
         public bool PrimaryLog { get; set; } = false;
+        public double? QcScore { get; set; }
         // Collections
         public Dictionary<string, LogChannel> LogCurves { get; set; } = new Dictionary<string, LogChannel>();
 
@@ -133,6 +134,7 @@ namespace DrillIntel.Data.Objects.DataObjects.Models
                 objNew.__dataTableName = this.__dataTableName;
                 objNew.DuplicateAction = this.DuplicateAction;
                 objNew.PrimaryLog = this.PrimaryLog;
+                objNew.QcScore = this.QcScore;
 
                 if (this.LogCurves != null)
                 {

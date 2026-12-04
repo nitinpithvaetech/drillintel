@@ -276,7 +276,10 @@ public partial class DashboardViewModel : ObservableObject
             var filteredTimeLogs = timeLogs.Where(tl =>
                 !depthLogIds.Contains(tl.ObjectID) &&
                 (string.IsNullOrEmpty(tl.__dataTableName) || (!depthTables.Contains(tl.__dataTableName) && !tl.__dataTableName.StartsWith("depthLog", StringComparison.OrdinalIgnoreCase)))
-            ).ToList();
+            )
+            .GroupBy(tl => !string.IsNullOrWhiteSpace(tl.ObjectID) ? tl.ObjectID : tl.__dataTableName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
 
             var timeLogIds = new HashSet<string>(filteredTimeLogs.Select(tl => tl.ObjectID).Where(id => !string.IsNullOrEmpty(id)), StringComparer.OrdinalIgnoreCase);
             var timeTables = new HashSet<string>(filteredTimeLogs.Select(tl => tl.__dataTableName).Where(t => !string.IsNullOrEmpty(t)), StringComparer.OrdinalIgnoreCase);
@@ -284,7 +287,10 @@ public partial class DashboardViewModel : ObservableObject
             var filteredDepthLogs = depthLogs.Where(dl =>
                 !timeLogIds.Contains(dl.ObjectID) &&
                 (string.IsNullOrEmpty(dl.__dataTableName) || (!timeTables.Contains(dl.__dataTableName) && !dl.__dataTableName.StartsWith("timeLog", StringComparison.OrdinalIgnoreCase)))
-            ).ToList();
+            )
+            .GroupBy(dl => !string.IsNullOrWhiteSpace(dl.ObjectID) ? dl.ObjectID : dl.__dataTableName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
 
             string dqiBadge = "DQI: N/A";
             string dqiBg = "#F1F5F9";
@@ -431,15 +437,12 @@ public partial class DashboardViewModel : ObservableObject
                 ? $"{totalLogs} log{(totalLogs > 1 ? "s" : "")} in project" 
                 : "No logs imported yet";
 
-            double GetTimeLogQc(TimeLog t)
+            static double? ResolveLogQc(double? persistedQcScore, string? description)
             {
-                if (!string.IsNullOrWhiteSpace(t.description))
-                {
-                    var m = System.Text.RegularExpressions.Regex.Match(t.description, @"QC:\s*([0-9.]+)\s*%");
-                    if (m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double score))
-                        return score;
-                }
-                return 100.0;
+                if (persistedQcScore.HasValue && double.IsFinite(persistedQcScore.Value))
+                    return persistedQcScore.Value;
+
+                return Services.ChannelValidationPolicy.TryParseQcFromDescription(description);
             }
 
             DateTime GetTimeLogDate(TimeLog t)
@@ -449,17 +452,6 @@ public partial class DashboardViewModel : ObservableObject
                 return DateTime.Now;
             }
 
-            double GetDepthLogQc(DepthLog d)
-            {
-                if (!string.IsNullOrWhiteSpace(d.description))
-                {
-                    var m = System.Text.RegularExpressions.Regex.Match(d.description, @"QC:\s*([0-9.]+)\s*%");
-                    if (m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double score))
-                        return score;
-                }
-                return 100.0;
-            }
-
             DateTime GetDepthLogDate(DepthLog d)
             {
                 if (!string.IsNullOrWhiteSpace(d.creationDate) && DateTime.TryParse(d.creationDate, out DateTime dt))
@@ -467,17 +459,22 @@ public partial class DashboardViewModel : ObservableObject
                 return DateTime.Now;
             }
 
-            var allQc = filteredTimeLogs.Select(t => GetTimeLogQc(t)).Concat(filteredDepthLogs.Select(d => GetDepthLogQc(d))).ToList();
-            if (allQc.Count > 0)
+            var scoredQc = filteredTimeLogs.Select(t => ResolveLogQc(t.QcScore, t.description))
+                .Concat(filteredDepthLogs.Select(d => ResolveLogQc(d.QcScore, d.description)))
+                .Where(q => q.HasValue)
+                .Select(q => q!.Value)
+                .ToList();
+
+            if (scoredQc.Count > 0)
             {
-                double avgQc = allQc.Average();
+                double avgQc = scoredQc.Average();
                 QcStatus = $"{avgQc:F1}% - {(avgQc >= 90 ? "Excellent" : avgQc >= 75 ? "Good" : "Needs Review")}";
                 QcColor = avgQc >= 90 ? "#4CAF50" : avgQc >= 75 ? "#FF9800" : "#F44336";
             }
             else
             {
-                QcStatus = "100% - Ready";
-                QcColor = "#4CAF50";
+                QcStatus = "N/A";
+                QcColor = "#64748B";
             }
 
             // Activity Log
@@ -486,18 +483,20 @@ public partial class DashboardViewModel : ObservableObject
                 .Select(t =>
                 {
                     var tDate = GetTimeLogDate(t);
-                    var tQc = GetTimeLogQc(t);
+                    var tQc = ResolveLogQc(t.QcScore, t.description);
+                    var qcDisplay = tQc.HasValue ? $"{tQc.Value:F1}%" : "N/A";
                     var tName = !string.IsNullOrWhiteSpace(t.nameLog) ? t.nameLog : t.ObjectID;
                     var wName = !string.IsNullOrWhiteSpace(t.nameWell) ? t.nameWell : t.__WellName;
-                    return new { Text = $"{tDate:HH:mm} - Imported Timelog '{tName}' for {wName} (QC: {tQc:F1}%)", Date = tDate };
+                    return new { Text = $"{tDate:HH:mm} - Imported Timelog '{tName}' for {wName} (QC: {qcDisplay})", Date = tDate };
                 })
                 .Concat(filteredDepthLogs.Select(d =>
                 {
                     var dDate = GetDepthLogDate(d);
-                    var dQc = GetDepthLogQc(d);
+                    var dQc = ResolveLogQc(d.QcScore, d.description);
+                    var qcDisplay = dQc.HasValue ? $"{dQc.Value:F1}%" : "N/A";
                     var dName = !string.IsNullOrWhiteSpace(d.nameLog) ? d.nameLog : d.ObjectID;
                     var wName = !string.IsNullOrWhiteSpace(d.nameWell) ? d.nameWell : d.__WellName;
-                    return new { Text = $"{dDate:HH:mm} - Imported Depthlog '{dName}' for {wName} (QC: {dQc:F1}%)", Date = dDate };
+                    return new { Text = $"{dDate:HH:mm} - Imported Depthlog '{dName}' for {wName} (QC: {qcDisplay})", Date = dDate };
                 }))
                 .OrderByDescending(x => x.Date)
                 .Take(10);

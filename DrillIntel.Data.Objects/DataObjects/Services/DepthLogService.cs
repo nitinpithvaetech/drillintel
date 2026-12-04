@@ -1100,6 +1100,12 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
                 log.startIndex = Convert.ToString(DataService.checkNull(row["MIN_DEPTH"], 0.0), CultureInfo.InvariantCulture);
             if (row.Table.Columns.Contains("MAX_DEPTH"))
                 log.endIndex = Convert.ToString(DataService.checkNull(row["MAX_DEPTH"], 0.0), CultureInfo.InvariantCulture);
+            if (row.Table.Columns.Contains("QC_SCORE") && row["QC_SCORE"] != DBNull.Value &&
+                double.TryParse(Convert.ToString(row["QC_SCORE"], CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double qcVal) &&
+                double.IsFinite(qcVal))
+            {
+                log.QcScore = qcVal;
+            }
 
             return log;
         }

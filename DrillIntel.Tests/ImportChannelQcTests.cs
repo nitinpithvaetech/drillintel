@@ -76,7 +76,7 @@ public class ImportChannelQcTests : IDisposable
         var start = new DateTime(2026, 5, 1, 10, 0, 0);
         for (int i = 0; i < totalRows; i++)
         {
-            string sppa = i < invalidRowsInSppa ? "-999.25" : "2450.5";
+            string sppa = i < invalidRowsInSppa ? "" : "2450.5";
             sb.AppendLine($"{start.AddSeconds(i * 5):yyyy-MM-dd HH:mm:ss},{1000 + i * 0.5:F1},180.2,120.0,{sppa},15.4,450.0,12.5,{1000 + i * 0.5:F1}");
         }
         return sb.ToString();
@@ -95,16 +95,19 @@ public class ImportChannelQcTests : IDisposable
     }
 
     [Fact]
-    public async Task TimeLogImport_BlocksWhenRequiredChannelQcIsNotMoreThan98Percent()
+    public async Task TimeLogImport_BlocksWhenRequiredChannelQcIsBelow98Percent_AndAllowsExact98Percent()
     {
-        string csvPath = Path.Combine(Path.GetTempPath(), $"tl_qc_98_{Guid.NewGuid():N}.csv");
+        string failCsv = Path.Combine(Path.GetTempPath(), $"tl_qc_fail_{Guid.NewGuid():N}.csv");
+        string passCsv = Path.Combine(Path.GetTempPath(), $"tl_qc_pass_{Guid.NewGuid():N}.csv");
         try
         {
-            // 98 of 100 valid for SPPA = exactly 98.0% (not > 98%)
-            File.WriteAllText(csvPath, BuildTimeLogCsv(totalRows: 100, invalidRowsInSppa: 2));
+            // 979 of 1000 valid = 97.9% (< 98.0%) -> must fail even if close to 98%
+            // 98 of 100 valid = 98.0% (>= 98.0%) -> must pass
+            File.WriteAllText(failCsv, BuildTimeLogCsv(totalRows: 100, invalidRowsInSppa: 3));
+            File.WriteAllText(passCsv, BuildTimeLogCsv(totalRows: 100, invalidRowsInSppa: 2));
 
             var appDbStub = new StubAppDatabaseService(_appDataService, _appDbPath);
-            var vm = new ImportDataViewModel(_session, appDbStub)
+            var vmFail = new ImportDataViewModel(_session, appDbStub)
             {
                 SuppressMessageBoxes = true,
                 TypeOfDataInput = ImportDataType.TimeLogData,
@@ -114,21 +117,38 @@ public class ImportChannelQcTests : IDisposable
                 LogName = "BlockedTimeLog"
             };
 
-            await vm.ProcessFileAsync(csvPath);
-            await vm.SaveAsync();
+            await vmFail.ProcessFileAsync(failCsv);
+            await vmFail.SaveAsync();
 
-            Assert.NotNull(vm.LastChannelQcValidationResult);
-            Assert.False(vm.LastChannelQcValidationResult!.IsValid);
-            var sppaFail = vm.LastChannelQcValidationResult.FailingChannels.FirstOrDefault(c => c.Mnemonic == "SPPA");
+            Assert.NotNull(vmFail.LastChannelQcValidationResult);
+            Assert.False(vmFail.LastChannelQcValidationResult!.IsValid);
+            var sppaFail = vmFail.LastChannelQcValidationResult.FailingChannels.FirstOrDefault(c => c.Mnemonic == "SPPA");
             Assert.NotNull(sppaFail);
-            Assert.Equal(98.0, sppaFail!.QcPercent, 2);
+            Assert.Equal(97.0, sppaFail!.QcPercent, 2);
+            Assert.Empty(await _repo.GetTimeLogsAsync());
 
+            var vmPass = new ImportDataViewModel(_session, appDbStub)
+            {
+                SuppressMessageBoxes = true,
+                TypeOfDataInput = ImportDataType.TimeLogData,
+                OperationType = OperationType.NewData,
+                AutoRecalculateRigState = false,
+                NewWellName = "QcTestWell",
+                LogName = "Exact98TimeLog"
+            };
+
+            await vmPass.ProcessFileAsync(passCsv);
+            await vmPass.SaveAsync();
+
+            Assert.NotNull(vmPass.LastChannelQcValidationResult);
+            Assert.True(vmPass.LastChannelQcValidationResult!.IsValid);
             var timeLogs = await _repo.GetTimeLogsAsync();
-            Assert.Empty(timeLogs);
+            Assert.Single(timeLogs);
         }
         finally
         {
-            if (File.Exists(csvPath)) File.Delete(csvPath);
+            if (File.Exists(failCsv)) File.Delete(failCsv);
+            if (File.Exists(passCsv)) File.Delete(passCsv);
         }
     }
 
@@ -247,20 +267,20 @@ public class ImportChannelQcTests : IDisposable
     }
 
     [Fact]
-    public async Task DepthLogImport_CreateAndUpdate_EnforcesDepthQcGreaterThan98Percent()
+    public async Task DepthLogImport_CreateAndUpdate_EnforcesDepthQcAtLeast98Percent()
     {
         string badCsv = Path.Combine(Path.GetTempPath(), $"dl_bad_{Guid.NewGuid():N}.csv");
         string goodCsv = Path.Combine(Path.GetTempPath(), $"dl_good_{Guid.NewGuid():N}.csv");
         try
         {
-            // 98/100 = 98.0% (must fail > 98%)
-            File.WriteAllText(badCsv, BuildDepthLogCsv(totalRows: 100, invalidRowsInDepth: 2));
-            // 99/100 = 99.0% (must pass > 98%)
-            File.WriteAllText(goodCsv, BuildDepthLogCsv(totalRows: 100, invalidRowsInDepth: 1));
+            // 97/100 = 97.0% (must fail < 98%)
+            File.WriteAllText(badCsv, BuildDepthLogCsv(totalRows: 100, invalidRowsInDepth: 3));
+            // 98/100 = 98.0% (must pass >= 98%)
+            File.WriteAllText(goodCsv, BuildDepthLogCsv(totalRows: 100, invalidRowsInDepth: 2));
 
             var appDbStub = new StubAppDatabaseService(_appDataService, _appDbPath);
 
-            // 1. Blocked on Create New DepthLog when QC == 98.0%
+            // 1. Blocked on Create New DepthLog when QC == 97.0%
             var vmBad = new ImportDataViewModel(_session, appDbStub)
             {
                 SuppressMessageBoxes = true,
@@ -276,7 +296,7 @@ public class ImportChannelQcTests : IDisposable
             Assert.False(vmBad.LastChannelQcValidationResult!.IsValid);
             Assert.Empty(await _repo.GetDepthLogsAsync());
 
-            // 2. Allowed on Create New DepthLog when QC == 99.0%
+            // 2. Allowed on Create New DepthLog when QC == 98.0%
             var vmGood = new ImportDataViewModel(_session, appDbStub)
             {
                 SuppressMessageBoxes = true,
@@ -291,7 +311,7 @@ public class ImportChannelQcTests : IDisposable
             var depthLogs = await _repo.GetDepthLogsAsync();
             Assert.Single(depthLogs);
 
-            // 3. Blocked on Update Existing DepthLog when QC == 98.0%
+            // 3. Blocked on Update Existing DepthLog when QC == 97.0%
             var vmUpdateBad = new ImportDataViewModel(_session, appDbStub)
             {
                 SuppressMessageBoxes = true,

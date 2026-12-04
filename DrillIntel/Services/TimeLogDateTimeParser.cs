@@ -291,7 +291,7 @@ public static class TimeLogDateTimeParser
             }
         }
 
-        if (string.IsNullOrWhiteSpace(dateTimeRaw) || dateTimeRaw == "-999.25" || dateTimeRaw == "-9999")
+        if (string.IsNullOrWhiteSpace(dateTimeRaw) || dateTimeRaw == "-999.25" || dateTimeRaw == "-9999" || dateTimeRaw == "-999")
             return false;
 
         // 2. Parse raw string according to configured DateFormat
@@ -319,7 +319,7 @@ public static class TimeLogDateTimeParser
         string d = dateToken.Trim().Trim('"', '\'');
         string t = timeToken.Trim().Trim('"', '\'');
 
-        if (d == "-999.25" || d == "-9999" || t == "-999.25" || t == "-9999")
+        if (d == "-999.25" || d == "-9999" || d == "-999" || t == "-999.25" || t == "-9999" || t == "-999")
             return false;
 
         // 1. Robust component extraction: Date part from Date column, Time part from Time column
@@ -1007,7 +1007,7 @@ public static class TimeLogDateTimeParser
     private static bool TryParseDateTimeInternal(string dateTimeRaw, DateFormatType dateFormat, out DateTime parsedDate)
     {
         parsedDate = default;
-        if (string.IsNullOrWhiteSpace(dateTimeRaw) || dateTimeRaw == "-999.25" || dateTimeRaw == "-9999")
+        if (string.IsNullOrWhiteSpace(dateTimeRaw) || dateTimeRaw == "-999.25" || dateTimeRaw == "-9999" || dateTimeRaw == "-999")
             return false;
 
         dateTimeRaw = dateTimeRaw.Trim().Trim('"', '\'');

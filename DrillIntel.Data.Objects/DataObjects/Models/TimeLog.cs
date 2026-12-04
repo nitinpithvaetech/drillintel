@@ -45,6 +45,7 @@ namespace DrillIntel.Data.Objects.DataObjects.Models
         public bool PrimaryLog { get; set; } = false;
         public bool RemarksLog { get; set; } = false;
         public bool DontMoveAhead { get; set; } = false;
+        public double? QcScore { get; set; }
 
         public string PiWellID { get; set; } = "";
         public string PiWellboreID { get; set; } = "";
@@ -173,6 +174,7 @@ namespace DrillIntel.Data.Objects.DataObjects.Models
                 objNew.PrimaryLog = this.PrimaryLog;
                 objNew.RemarksLog = this.RemarksLog;
                 objNew.DontMoveAhead = this.DontMoveAhead;
+                objNew.QcScore = this.QcScore;
 
                 objNew.PiWellID = this.PiWellID;
                 objNew.PiWellboreID = this.PiWellboreID;

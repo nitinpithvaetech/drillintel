@@ -1967,7 +1967,8 @@ public partial class ImportDataViewModel : ObservableObject
 
                 if (updateResult != null)
                 {
-                    SelectedExistingDepthLog.description = $"QC: {updateResult.QcScore:F1}% • {DateTime.Now:dd-MM-yyyy hh:mm tt}";
+                    SelectedExistingDepthLog.QcScore = updateResult.NullableQcScore;
+                    SelectedExistingDepthLog.description = ChannelValidationPolicy.FormatQcDescription(updateResult.NullableQcScore, DateTime.Now);
                     if (updateResult.MinDepth.HasValue)
                         SelectedExistingDepthLog.startIndex = updateResult.MinDepth.Value.ToString(CultureInfo.InvariantCulture);
                     if (updateResult.MaxDepth.HasValue)
@@ -1980,7 +1981,8 @@ public partial class ImportDataViewModel : ObservableObject
                     await _repository.LogDepthLogAsync(SelectedExistingDepthLog);
                     _session.NotifyDataChanged();
 
-                    ShowMessageBox($"Update successful!\n\nRecords Processed: {updateResult.TotalRows:N0}\nQC Score: {updateResult.QcScore:F1}%\nTarget Table: {updateTargetTableName}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
+                    string qcText = updateResult.NullableQcScore.HasValue ? $"{updateResult.NullableQcScore.Value:F1}%" : "N/A";
+                    ShowMessageBox($"Update successful!\n\nRecords Processed: {updateResult.TotalRows:N0}\nQC Score: {qcText}\nTarget Table: {updateTargetTableName}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
 
                 ColumnMappings.Clear();
@@ -2112,7 +2114,8 @@ public partial class ImportDataViewModel : ObservableObject
 
                 if (updateResult != null)
                 {
-                    SelectedExistingTimeLog.description = $"QC: {updateResult.QcScore:F1}% • {DateTime.Now:dd-MM-yyyy hh:mm tt}";
+                    SelectedExistingTimeLog.QcScore = updateResult.NullableQcScore;
+                    SelectedExistingTimeLog.description = ChannelValidationPolicy.FormatQcDescription(updateResult.NullableQcScore, DateTime.Now);
                     if (!string.IsNullOrEmpty(updateResult.MinDate))
                         SelectedExistingTimeLog.startIndex = updateResult.MinDate;
                     if (!string.IsNullOrEmpty(updateResult.MaxDate))
@@ -2171,7 +2174,8 @@ public partial class ImportDataViewModel : ObservableObject
                             : (!string.IsNullOrWhiteSpace(recalcError) ? $"\nRig States: Recalculation notice - {recalcError}" : ""))
                         : "";
 
-                    ShowMessageBox($"Update successful!\n\nRecords Processed: {updateResult.TotalRows:N0}\nQC Score: {updateResult.QcScore:F1}%\nTarget Table: {updateTargetTableName}{recalcMsg}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
+                    string qcText = updateResult.NullableQcScore.HasValue ? $"{updateResult.NullableQcScore.Value:F1}%" : "N/A";
+                    ShowMessageBox($"Update successful!\n\nRecords Processed: {updateResult.TotalRows:N0}\nQC Score: {qcText}\nTarget Table: {updateTargetTableName}{recalcMsg}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
 
                 ColumnMappings.Clear();
@@ -2366,6 +2370,13 @@ public partial class ImportDataViewModel : ObservableObject
             await _repository.EnsureWellAsync(effectiveWellName);
             var projectWell = await _repository.GetProjectWellAsync();
             var primaryWellboreId = projectWell?.wellbores?.Values?.FirstOrDefault()?.ObjectID ?? string.Empty;
+            DepthLogMetadata? fileMetadata = null;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(FileName))
+                    fileMetadata = _depthLogService.GetReader(FileName).ExtractMetadata(FileName);
+            }
+            catch { }
 
             if (isDepthLog)
             {
@@ -2397,11 +2408,15 @@ public partial class ImportDataViewModel : ObservableObject
                     distinctMnemonic.Add(finalMnemonic);
                     map.MappedVumaxChannel = finalMnemonic;
 
+                    bool isExplicitString = !ChannelValidationPolicy.IsKnownNumericChannel(finalMnemonic) &&
+                                            fileMetadata?.CurveDataTypes.TryGetValue(map.CsvColumnHeader, out _) == true &&
+                                            ChannelValidationPolicy.ClassifyColumn(map.CsvColumnHeader, finalMnemonic, map.DataType, fileMetadata: fileMetadata, isTimeLogContext: false) == ChannelDataType.Text;
+
                     var channel = new LogChannel
                     {
                         mnemonic = finalMnemonic,
                         curveDescription = map.CsvColumnHeader,
-                        typeLogData = "Double",
+                        typeLogData = isExplicitString ? "String" : "Double",
                         unit = finalMnemonic.Equals(depthTarget, StringComparison.OrdinalIgnoreCase) ? "m" : "",
                         ColumnOrder = order++,
                         witsmlMnemonic = finalMnemonic
@@ -2524,11 +2539,16 @@ public partial class ImportDataViewModel : ObservableObject
                                       finalMnemonic.Equals("TIME", StringComparison.OrdinalIgnoreCase) ||
                                       finalMnemonic.Equals("DATE", StringComparison.OrdinalIgnoreCase);
 
+                    bool isExplicitString = !isDateTime &&
+                                            !ChannelValidationPolicy.IsKnownNumericChannel(finalMnemonic) &&
+                                            fileMetadata?.CurveDataTypes.TryGetValue(map.CsvColumnHeader, out _) == true &&
+                                            ChannelValidationPolicy.ClassifyColumn(map.CsvColumnHeader, finalMnemonic, map.DataType, fileMetadata: fileMetadata, isTimeLogContext: true) == ChannelDataType.Text;
+
                     var channel = new LogChannel
                     {
                         mnemonic = finalMnemonic,
                         curveDescription = map.CsvColumnHeader,
-                        typeLogData = isDateTime ? "DateTime" : "Double",
+                        typeLogData = isDateTime ? "DateTime" : (isExplicitString ? "String" : "Double"),
                         unit = isDateTime ? "" : (finalMnemonic.Equals("DEPTH", StringComparison.OrdinalIgnoreCase) ? "m" : ""),
                         ColumnOrder = order++,
                         witsmlMnemonic = finalMnemonic
@@ -2610,7 +2630,8 @@ public partial class ImportDataViewModel : ObservableObject
             {
                 if (isDepthLog && depthLog != null)
                 {
-                    depthLog.description = $"QC: {importResult.QcScore:F1}% • {DateTime.Now:dd-MM-yyyy hh:mm tt}";
+                    depthLog.QcScore = importResult.NullableQcScore;
+                    depthLog.description = ChannelValidationPolicy.FormatQcDescription(importResult.NullableQcScore, DateTime.Now);
                     if (importResult.MinDepth.HasValue)
                         depthLog.startIndex = importResult.MinDepth.Value.ToString(CultureInfo.InvariantCulture);
                     if (importResult.MaxDepth.HasValue)
@@ -2624,7 +2645,8 @@ public partial class ImportDataViewModel : ObservableObject
                 }
                 else if (timeLog != null)
                 {
-                    timeLog.description = $"QC: {importResult.QcScore:F1}% • {DateTime.Now:dd-MM-yyyy hh:mm tt}";
+                    timeLog.QcScore = importResult.NullableQcScore;
+                    timeLog.description = ChannelValidationPolicy.FormatQcDescription(importResult.NullableQcScore, DateTime.Now);
                     if (!string.IsNullOrEmpty(importResult.MinDate))
                         timeLog.startIndex = importResult.MinDate;
                     if (!string.IsNullOrEmpty(importResult.MaxDate))
@@ -2686,7 +2708,8 @@ public partial class ImportDataViewModel : ObservableObject
                             : (!string.IsNullOrWhiteSpace(recalcError) ? $"\nRig States: Recalculation notice - {recalcError}" : ""))
                         : "";
 
-                    ShowMessageBox($"Import successful!\n\nRecords Imported: {importResult.TotalRows:N0}\nQC Score: {importResult.QcScore:F1}%\nTarget Table: {targetTableName}{seqNotice}{recalcMsg}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
+                    string qcText = importResult.NullableQcScore.HasValue ? $"{importResult.NullableQcScore.Value:F1}%" : "N/A";
+                    ShowMessageBox($"Import successful!\n\nRecords Imported: {importResult.TotalRows:N0}\nQC Score: {qcText}\nTarget Table: {targetTableName}{seqNotice}{recalcMsg}", "Success", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
             }
             

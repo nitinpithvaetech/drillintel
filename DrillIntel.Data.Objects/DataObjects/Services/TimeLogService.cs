@@ -693,6 +693,12 @@ namespace DrillIntel.Data.Objects.DataObjects.Services
                 log.startIndex = DataService.checkNull(row["MIN_DATE"], "");
             if (row.Table.Columns.Contains("MAX_DATE"))
                 log.endIndex = DataService.checkNull(row["MAX_DATE"], "");
+            if (row.Table.Columns.Contains("QC_SCORE") && row["QC_SCORE"] != DBNull.Value &&
+                double.TryParse(Convert.ToString(row["QC_SCORE"], CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out double qcVal) &&
+                double.IsFinite(qcVal))
+            {
+                log.QcScore = qcVal;
+            }
 
             return log;
         }
